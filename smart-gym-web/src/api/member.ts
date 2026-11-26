@@ -5,6 +5,7 @@
 import request from '@/utils/request'
 import type { ApiEnvelope, PageData } from '@/types/api/common'
 import type {
+  AvoidedExercise,
   BodyMetric,
   BodyMetricInput,
   HealthConstraint,
@@ -12,7 +13,29 @@ import type {
   MemberProfile,
   MemberProfileInput,
   NutritionProfileData,
+  ReplaceUserEquipmentRequest,
+  UserEquipmentConfiguration,
 } from '@/types/api/member'
+
+/** 查询器械配置（3.5），configured=false 表示尚未保存过配置。 */
+export async function getEquipmentConfiguration(): Promise<UserEquipmentConfiguration> {
+  const { data: body } = await request.get<ApiEnvelope<UserEquipmentConfiguration>>(
+    '/member/equipment',
+    { silent: true },
+  )
+  return body.data
+}
+
+/** 全量替换器械及数量（3.5），提交空数组可以清空配置。 */
+export async function replaceEquipmentConfiguration(
+  data: ReplaceUserEquipmentRequest,
+): Promise<UserEquipmentConfiguration> {
+  const { data: body } = await request.put<ApiEnvelope<UserEquipmentConfiguration>>(
+    '/member/equipment',
+    data,
+  )
+  return body.data
+}
 
 /** 查询健康档案（3.1）。404 RESOURCE_NOT_FOUND 表示尚未建档 */
 export async function getProfile(): Promise<MemberProfile> {
@@ -81,4 +104,19 @@ export async function updateNutritionProfile(data: NutritionProfileData): Promis
     data,
   )
   return body.data
+}
+
+const avoidedExercisesPath = '/member/preferences/avoided-exercises'
+
+export async function getAvoidedExercises(): Promise<AvoidedExercise[]> {
+  const { data: body } = await request.get<ApiEnvelope<AvoidedExercise[]>>(avoidedExercisesPath, { silent: true })
+  return body.data
+}
+
+export async function addAvoidedExercise(exerciseId: number): Promise<void> {
+  await request.put(`${avoidedExercisesPath}/${exerciseId}`, undefined, { silent: true })
+}
+
+export async function removeAvoidedExercise(exerciseId: number): Promise<void> {
+  await request.delete(`${avoidedExercisesPath}/${exerciseId}`, { silent: true })
 }

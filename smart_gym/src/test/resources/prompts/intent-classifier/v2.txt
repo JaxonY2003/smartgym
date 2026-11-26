@@ -1,0 +1,5 @@
+验收用意图分类 v2。
+{{WORKOUT_TASK_SECTION}}
+<workout_task_data>
+{{WORKOUT_TASK_DATA}}
+</workout_task_data>

@@ -4,6 +4,7 @@ import type {
   AgentStatusEvent,
   DoneEvent,
   PlanPreviewEvent,
+  RunReusedEvent,
   SendMessageRequest,
   SourceEvent,
   TokenEvent,
@@ -12,6 +13,7 @@ import type {
 
 export interface AgentStreamHandlers {
   onStatus?: (e: AgentStatusEvent) => void
+  onRunReused?: (e: RunReusedEvent) => void
   onToolCall?: (e: ToolCallEvent) => void
   onSource?: (e: SourceEvent) => void
   onPlanPreview?: (e: PlanPreviewEvent) => void
@@ -39,7 +41,7 @@ function parseSseEvent(raw: string): ParsedSseEvent | null {
 }
 
 function dispatch(parsed: ParsedSseEvent, handlers: AgentStreamHandlers): boolean {
-  // 返回 false 表示流已终结（done / error），调用方可停止读取
+  // 返回 false 表示流已终结（done / error / run_reused），调用方可停止读取
   let payload: unknown
   try {
     payload = JSON.parse(parsed.data)
@@ -47,6 +49,9 @@ function dispatch(parsed: ParsedSseEvent, handlers: AgentStreamHandlers): boolea
     return true // 无法解析的 data 跳过，不终止流
   }
   switch (parsed.event) {
+    case 'run_reused':
+      handlers.onRunReused?.(payload as RunReusedEvent)
+      return false
     case 'status':
       handlers.onStatus?.(payload as AgentStatusEvent)
       return true
@@ -74,7 +79,7 @@ function dispatch(parsed: ParsedSseEvent, handlers: AgentStreamHandlers): boolea
 }
 
 export interface AgentStreamResult {
-  /** true 表示收到 done/error 事件正常终结；false 表示流中断，上层应走恢复策略（文档 12.2） */
+  /** true 表示收到 done/error/run_reused 事件正常终结；false 表示流中断，上层应走恢复策略（文档 12.2） */
   completed: boolean
 }
 
@@ -96,7 +101,7 @@ export async function streamAgentMessage(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Accept: 'text/event-stream',
+        Accept: 'text/event-stream, application/json',
         Authorization: `Bearer ${tokenStorage.getAccessToken() ?? ''}`,
       },
       body: JSON.stringify(body),
@@ -129,19 +134,70 @@ export async function streamAgentMessage(
       if (done) break
       buffer += decoder.decode(value, { stream: true })
 
-      // SSE 事件以空行分隔；chunk 边界可能切断事件，必须攒够再解析
-      let sep: number
-      while ((sep = buffer.indexOf('\n\n')) >= 0) {
-        const rawEvent = buffer.slice(0, sep)
-        buffer = buffer.slice(sep + 2)
+      // SSE 事件以空行分隔；chunk 边界可能切断事件，必须攒够再解析。
+      // 同时兼容 Unix LF 和 Windows CRLF 的事件分隔符。
+      let separator: RegExpExecArray | null
+      while ((separator = /\r?\n\r?\n/.exec(buffer)) !== null) {
+        const rawEvent = buffer.slice(0, separator.index)
+        buffer = buffer.slice(separator.index + separator[0].length)
         const parsed = parseSseEvent(rawEvent)
-        if (parsed) finished = !dispatch(parsed, handlers)
+        if (parsed && !dispatch(parsed, handlers)) {
+          finished = true
+          break
+        }
       }
     }
   } finally {
     reader.cancel().catch(() => {})
   }
 
-  // 流自然结束但从未收到 done/error：视为异常中断，交给上层走恢复策略
+  // 流自然结束但从未收到 done/error/run_reused：视为异常中断，交给上层走恢复策略
   return { completed: finished }
+}
+
+/** 未获得 runId 时最多重传一次；两次提交始终使用同一份请求快照。 */
+export async function streamAgentMessageWithRetry(
+  conversationId: string,
+  body: SendMessageRequest,
+  handlers: AgentStreamHandlers,
+  signal: AbortSignal,
+): Promise<AgentStreamResult> {
+  // 防止等待网络期间调用方修改正文或 context，使重传的请求与首次不同。
+  const request = structuredClone(body)
+  let observedRunId: string | undefined
+  const tracked: AgentStreamHandlers = {
+    ...handlers,
+    onStatus: (event) => {
+      observedRunId = event.runId
+      handlers.onStatus?.(event)
+    },
+    onPlanPreview: (event) => {
+      observedRunId = event.runId
+      handlers.onPlanPreview?.(event)
+    },
+    onError: (event) => {
+      observedRunId = event.runId
+      handlers.onError?.(event)
+    },
+    onDone: (event) => {
+      observedRunId = event.runId
+      handlers.onDone?.(event)
+    },
+    onRunReused: (event) => {
+      observedRunId = event.runId
+      handlers.onRunReused?.(event)
+    },
+  }
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    signal.throwIfAborted()
+    try {
+      const result = await streamAgentMessage(conversationId, request, tracked, signal)
+      if (result.completed || observedRunId || signal.aborted || attempt === 1) return result
+    } catch (error) {
+      // fetch / response reader 的传输错误为 TypeError。HTTP 业务错误不重试。
+      if (attempt !== 0 || observedRunId || signal.aborted || !(error instanceof TypeError)) throw error
+    }
+  }
+  return { completed: false }
 }

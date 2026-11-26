@@ -2,6 +2,29 @@
  * 会员健康档案相关类型（接口文档 §3）
  */
 
+import type { EquipmentStatus } from '@/types/api/exercise'
+
+/** 用户可使用的器械；哑铃数量按单只计数。 */
+export interface UserEquipmentInput {
+  equipmentId: number
+  quantity: number
+}
+
+export interface UserEquipmentItem extends UserEquipmentInput {
+  equipmentName: string
+  catalogStatus: EquipmentStatus
+}
+
+export interface UserEquipmentConfiguration {
+  configured: boolean
+  items: UserEquipmentItem[]
+}
+
+/** PUT 全量替换；items: [] 表示用户已配置为没有器械。 */
+export interface ReplaceUserEquipmentRequest {
+  items: UserEquipmentInput[]
+}
+
 /** 训练目标（3.2） */
 export type FitnessGoal = 'MUSCLE_GAIN' | 'FAT_LOSS' | 'BODY_SHAPING' | 'MAINTENANCE'
 
@@ -114,4 +137,10 @@ export interface NutritionProfileData {
   dislikedFoods: string[]
   preferredCuisines: string[]
   dailyWaterMlTarget: number
+}
+
+/** 会员长期避开的动作。 */
+export interface AvoidedExercise {
+  exerciseId: number
+  exerciseName: string
 }

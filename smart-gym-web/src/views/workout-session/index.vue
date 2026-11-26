@@ -11,6 +11,7 @@ import {
   WEEKDAY_LABELS,
   toOptions,
 } from '@/constants/dictionaries'
+import { useRestTimer } from '@/composables/useRestTimer'
 import { formatDateTime, toLocalIso } from '@/utils/datetime'
 import type { Exercise } from '@/types/api/exercise'
 import type { WorkoutSession } from '@/types/api/workout'
@@ -36,6 +37,10 @@ const sessionSaving = ref(false)
 const fatigueLevel = ref(5)
 const painLevel = ref(0)
 const sessionNote = ref('')
+const {
+  state: restState, label: restLabel, seconds: restSecondsLeft,
+  start: startRest, pause: pauseRest, resume: resumeRest, reset: resetRest,
+} = useRestTimer()
 
 async function loadToday() {
   todayLoading.value = true
@@ -125,6 +130,7 @@ async function saveSession() {
     })
     ElMessage.success('训练记录已保存')
     sessionNote.value = ''
+    resetRest()
     await loadToday()
     await loadHistory()
   } catch {
@@ -316,6 +322,7 @@ async function submitFeedback() {
     })
     ElMessage.success('反馈已提交')
     feedbackVisible.value = false
+    await loadHistory()
   } catch {
     // 拦截器已提示
   } finally {
@@ -382,12 +389,28 @@ onMounted(() => {
           />
         </div>
 
+        <div v-if="restState !== 'idle'" class="rest-timer" aria-label="组间休息倒计时">
+          <span>{{ restLabel }}</span>
+          <strong v-if="restState === 'finished'" role="status">休息结束</strong>
+          <strong v-else role="timer">{{ restSecondsLeft }} 秒</strong>
+          <el-button v-if="restState === 'running'" size="small" @click="pauseRest">暂停</el-button>
+          <el-button v-if="restState === 'paused'" size="small" @click="resumeRest">继续</el-button>
+          <el-button size="small" @click="resetRest">
+            {{ restState === 'finished' ? '关闭' : '跳过' }}
+          </el-button>
+        </div>
+
         <!-- 逐动作录入 -->
         <div v-for="(row, ri) in entryRows" :key="ri" class="entry-block">
           <div class="entry-head">
             <b>{{ row.exerciseName }}</b>
             <span class="entry-target">{{ row.targetSets }} 组 × {{ row.targetReps }} 次</span>
-            <span v-if="row.restSeconds" class="entry-target">组间休息 {{ row.restSeconds }}s</span>
+            <template v-if="row.restSeconds != null && row.restSeconds > 0">
+              <span class="entry-target">组间休息 {{ row.restSeconds }}s</span>
+              <el-button size="small" text @click="startRest(row.restSeconds, row.exerciseName)">
+                开始休息
+              </el-button>
+            </template>
           </div>
           <div v-for="(entry, si) in row.setEntries" :key="si" class="set-row">
             <el-checkbox v-model="entry.completed">第 {{ si + 1 }} 组</el-checkbox>
@@ -484,11 +507,25 @@ onMounted(() => {
         <el-table-column label="备注" min-width="120" show-overflow-tooltip>
           <template #default="{ row }: { row: WorkoutSession }">{{ row.note ?? '—' }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="90" fixed="right">
+        <el-table-column label="操作" width="176" fixed="right">
           <template #default="{ row }: { row: WorkoutSession }">
             <el-button size="small" text type="primary" @click="openFeedback(row)">
               反馈
             </el-button>
+            <router-link
+              v-if="row.status === 'COMPLETED' && row.planId && row.planDayId
+                && row.feedback?.[0]?.shouldAdjustNextPlan"
+              class="adjustment-link"
+              :to="{
+                path: '/agent',
+                query: {
+                  workoutSessionId: String(row.id),
+                  workoutFeedbackId: String(row.feedback[0].id),
+                },
+              }"
+            >
+              根据反馈调整
+            </router-link>
           </template>
         </el-table-column>
         <template #empty>
@@ -701,6 +738,21 @@ onMounted(() => {
 .entry-block {
   margin-bottom: 18px;
 }
+.rest-timer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  margin: 12px 0;
+  border: 1px solid var(--el-border-color);
+  border-radius: 8px;
+}
+.rest-timer strong { font-variant-numeric: tabular-nums; }
+.rest-timer :deep(.el-button + .el-button) { margin-left: 0; }
+.adjustment-link { color: var(--el-color-primary); font-size: 12px; }
+.adjustment-link:hover { text-decoration: underline; }
+
 .entry-head {
   display: flex;
   align-items: center;

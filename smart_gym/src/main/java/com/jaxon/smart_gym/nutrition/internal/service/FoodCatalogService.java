@@ -116,6 +116,23 @@ public class FoodCatalogService {
         return buildResponses(List.of(food)).get(0);
     }
 
+    @Transactional(readOnly = true)
+    public List<Long> findActiveIdsByExactName(String name) {
+        if (name == null || name.isBlank() || name.length() > 128) {
+            throw new IllegalArgumentException("食物名称无效");
+        }
+
+        return foodMapper.selectList(new LambdaQueryWrapper<Food>()
+                .select(Food::getId)
+                .eq(Food::getStatus, ACTIVE)
+                .eq(Food::getName, name.trim())
+                .orderByAsc(Food::getId)
+                .last("LIMIT 2"))
+                .stream()
+                .map(Food::getId)
+                .toList();
+    }
+
     private void applyAllergenExclusions(LambdaQueryWrapper<Food> query, String excludeAllergens) {
         List<String> codes = splitCodes(excludeAllergens);
         if (codes.isEmpty()) {
@@ -200,8 +217,8 @@ public class FoodCatalogService {
                         .orderByAsc(FoodNutrition::getId));
         Map<Long, FoodNutrition> result = new HashMap<>();
         for (FoodNutrition nutrition : nutritionRows) {
-            result.merge(nutrition.getFoodId(), nutrition, (current, candidate) ->
-                    isCanonical(candidate) && !isCanonical(current) ? candidate : current);
+            result.merge(nutrition.getFoodId(), nutrition,
+                    (current, candidate) -> isCanonical(candidate) && !isCanonical(current) ? candidate : current);
         }
         return result;
     }

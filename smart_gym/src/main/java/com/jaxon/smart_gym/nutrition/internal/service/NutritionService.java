@@ -12,9 +12,12 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -42,6 +45,7 @@ import com.jaxon.smart_gym.nutrition.internal.mapper.FoodNutritionMapper;
 import com.jaxon.smart_gym.nutrition.internal.mapper.MealRecordItemMapper;
 import com.jaxon.smart_gym.nutrition.internal.mapper.MealRecordMapper;
 import com.jaxon.smart_gym.nutrition.internal.mapper.NutritionTargetMapper;
+import com.jaxon.smart_gym.nutrition.internal.dto.response.MealRecordDraft;
 import com.jaxon.smart_gym.nutrition.internal.mapper.WaterRecordMapper;
 
 @Service
@@ -82,11 +86,16 @@ public class NutritionService {
 
     @Transactional(readOnly = true)
     public NutritionTargetResponse getCurrentTarget(Long userId) {
-        return toTargetResponse(findTarget(userId, LocalDate.now(clock)));
+        return getTargetForDate(userId, LocalDate.now(clock));
     }
 
-    @Transactional
+    public NutritionTargetResponse getTargetForDate(Long userId, LocalDate date) {
+        return toTargetResponse(findTarget(userId, date));
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public NutritionTargetResponse updateCurrentTarget(Long userId, NutritionTargetRequest request) {
+        lockOwnerForNutritionChange(userId);
         LocalDate effectiveDate = LocalDate.now(clock);
         NutritionTarget target = findTargetByExactDate(userId, effectiveDate);
         if (target == null) {
@@ -109,46 +118,104 @@ public class NutritionService {
         return toTargetResponse(findTargetByExactDate(userId, effectiveDate));
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public MealRecordResponse createMealRecord(Long userId, MealRecordCreateRequest request) {
+        lockOwnerForNutritionChange(userId);
         String mealType = normalizeRequired(request.mealType(), "餐次不能为空");
-        String inputSource = normalizeSource(request.inputSource(), MANUAL);
-        LocalDateTime eatenAt = toUtc(request.eatenAt());
+        String source = normalizeSource(request.inputSource(), MANUAL);
+        var calculated = calculateMeal(request, source);
+        return persistMeal(userId, request, mealType, source, null, calculated);
+    }
 
-        List<MealRecordItem> items = new ArrayList<>();
-        NutritionTotals totals = NutritionTotals.empty();
-        for (MealRecordCreateRequest.Item itemRequest : request.items()) {
-            Food food = requireActiveFood(itemRequest.foodId());
-            FoodNutrition nutrition = findNutrition(food.getId(), itemRequest.unit());
-            BigDecimal multiplier = itemRequest.amount().divide(
-                    nutrition.getServingAmount(), 8, RoundingMode.HALF_UP);
-            NutritionTotals itemTotals = new NutritionTotals(
-                    multiply(nutrition.getCalories(), multiplier),
-                    multiply(nutrition.getProteinG(), multiplier),
-                    multiply(nutrition.getCarbohydrateG(), multiplier),
-                    multiply(nutrition.getFatG(), multiplier),
-                    multiply(nutrition.getFiberG(), multiplier));
-            totals = totals.add(itemTotals);
-
-            MealRecordItem item = new MealRecordItem();
-            item.setFoodId(food.getId());
-            item.setFoodNameSnapshot(food.getName());
-            item.setAmount(itemRequest.amount());
-            item.setUnit(itemRequest.unit().trim());
-            item.setEstimatedCalories(itemTotals.calories());
-            item.setEstimatedProteinG(itemTotals.proteinG());
-            item.setEstimatedCarbohydrateG(itemTotals.carbohydrateG());
-            item.setEstimatedFatG(itemTotals.fatG());
-            item.setEstimatedFiberG(itemTotals.fiberG());
-            item.setInputSource(inputSource);
-            item.setConfidence(BigDecimal.ONE.setScale(3));
-            item.setConfirmedByUser(itemRequest.confirmedByUser() == null
-                    || itemRequest.confirmedByUser());
-            items.add(item);
+    /** 与确认事务一起提交。上层已持有同一 sys_user 行的锁。 */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Long createConfirmedAgentMeal(Long userId, String runId, MealRecordDraft draft) {
+        if (draft == null || draft.eatenAt() == null || draft.mealType() == null
+                || !Set.of("BREAKFAST", "LUNCH", "DINNER", "SNACK").contains(draft.mealType())
+                || draft.items() == null || draft.items().isEmpty() || draft.items().size() > 10
+                || draft.totalNutrition() == null) {
+            throw invalidAgentMealDraft();
         }
+        List<MealRecordCreateRequest.Item> items = new ArrayList<>();
+        for (var item : draft.items()) {
+            if (item == null || item.foodId() == null || item.foodId() <= 0
+                    || item.foodNameSnapshot() == null || item.foodNameSnapshot().isBlank()
+                    || item.estimatedNutrition() == null || item.amount() == null
+                    || item.amount().compareTo(new BigDecimal("0.001")) < 0
+                    || item.amount().compareTo(new BigDecimal("5000")) > 0
+                    || item.amount().stripTrailingZeros().scale() > 3
+                    || !("g".equals(item.unit()) || "ml".equals(item.unit()))) {
+                throw invalidAgentMealDraft();
+            }
+            items.add(new MealRecordCreateRequest.Item(item.foodId(), item.amount(), item.unit(), true));
+        }
+        var request = new MealRecordCreateRequest(draft.eatenAt(), draft.mealType(), items, "AGENT", null);
+        CalculatedMeal calculated;
+        try {
+            calculated = calculateMeal(request, "AGENT");
+        } catch (BusinessException error) {
+            if ("FOOD_NOT_FOUND".equals(error.getCode()) || "FOOD_UNIT_NOT_SUPPORTED".equals(error.getCode())) {
+                throw mealConditionsChanged();
+            }
+            throw error;
+        }
+        var current = toItemResponses(calculated.items());
+        for (int i = 0; i < current.size(); i++) {
+            var before = draft.items().get(i);
+            var after = current.get(i);
+            if (!before.foodNameSnapshot().equals(after.foodNameSnapshot())
+                    || !sameNutrition(before.estimatedNutrition(), after.estimatedNutrition())) {
+                throw mealConditionsChanged();
+            }
+        }
+        var totals = calculated.totals();
+        if (!sameNutrition(draft.totalNutrition(), new MealRecordResponse.NutritionResponse(
+                totals.calories(), totals.proteinG(), totals.carbohydrateG(), totals.fatG(), totals.fiberG()))) {
+            throw mealConditionsChanged();
+        }
+        return persistMeal(userId, request, draft.mealType(), "AGENT", runId, calculated).id();
+    }
 
+    @Transactional(readOnly = true)
+    public Long findConfirmedAgentMealId(Long userId, String runId) {
+        return mealRecordMapper.findConfirmedAgentMealId(userId, runId);
+    }
+
+    private void lockOwnerForNutritionChange(Long userId) {
+        if (mealRecordMapper.lockOwnerForNutritionChange(userId) == null) {
+            throw new BusinessException("AUTH_TOKEN_INVALID", "登录状态无效，请重新登录", HttpStatus.UNAUTHORIZED);
+        }
+    }
+
+    private static boolean sameNutrition(MealRecordResponse.NutritionResponse a, MealRecordResponse.NutritionResponse b) {
+        return sameValue(a.calories(), b.calories()) && sameValue(a.proteinG(), b.proteinG())
+                && sameValue(a.carbohydrateG(), b.carbohydrateG()) && sameValue(a.fatG(), b.fatG())
+                && sameValue(a.fiberG(), b.fiberG());
+    }
+
+    private static boolean sameValue(BigDecimal a, BigDecimal b) {
+        return a != null && b != null && a.compareTo(b) == 0;
+    }
+
+    private static BusinessException invalidAgentMealDraft() {
+        return new BusinessException("AGENT_DRAFT_INVALID", "饮食草稿数据不完整，请重新生成", HttpStatus.INTERNAL_SERVER_ERROR);
+    }
+
+    private static BusinessException mealConditionsChanged() {
+        return new BusinessException("AGENT_CONFIRMATION_CONDITIONS_CHANGED",
+                "食物条目或营养数据已变化，请重新预览后确认", HttpStatus.CONFLICT);
+    }
+
+    private MealRecordResponse persistMeal(Long userId, MealRecordCreateRequest request,
+            String mealType, String inputSource, String confirmedRunId, CalculatedMeal meal) {
+        LocalDateTime eatenAt = toUtc(request.eatenAt());
+        List<MealRecordItem> items = meal.items();
+        NutritionTotals totals = meal.totals();
+
+        // 2. 创建整餐主记录。
         MealRecord record = new MealRecord();
         record.setUserId(userId);
+        record.setConfirmedRunId(confirmedRunId);
         record.setEatenAt(eatenAt);
         record.setMealType(mealType);
         record.setInputSource(inputSource);
@@ -158,15 +225,22 @@ public class NutritionService {
         record.setTotalFatG(totals.fatG());
         record.setTotalFiberG(totals.fiberG());
         record.setNote(normalizeNullable(request.note()));
-        record.setConfirmedByUser(items.stream().allMatch(item -> Boolean.TRUE.equals(item.getConfirmedByUser())));
+
+        record.setConfirmedByUser(
+                items.stream()
+                        .allMatch(item -> Boolean.TRUE.equals(item.getConfirmedByUser())));
+
         mealRecordMapper.insert(record);
 
+        // 3. 主记录插入后，取得主键，将食物明细关联到这顿饭。
         for (MealRecordItem item : items) {
             item.setMealRecordId(record.getId());
             mealRecordItemMapper.insert(item);
         }
 
+        // 4. 更新每日营养汇总，并返回持久化结果。
         refreshSummary(userId, eatenAt.toLocalDate());
+
         MealRecord persisted = mealRecordMapper.selectById(record.getId());
         return toMealRecordResponse(persisted, loadItems(record.getId()));
     }
@@ -262,6 +336,24 @@ public class NutritionService {
         return records.stream().map(this::toWaterResponse).toList();
     }
 
+    @Transactional(readOnly = true)
+    public MealRecordDraft previewMealRecord(MealRecordCreateRequest request) {
+        String mealType = normalizeRequired(request.mealType(), "餐次不能为空");
+        CalculatedMeal meal = calculateMeal(request, "AGENT");
+        NutritionTotals total = meal.totals();
+
+        return new MealRecordDraft(
+                request.eatenAt(),
+                mealType,
+                toItemResponses(meal.items()),
+                new MealRecordResponse.NutritionResponse(
+                        total.calories(),
+                        total.proteinG(),
+                        total.carbohydrateG(),
+                        total.fatG(),
+                        total.fiberG()));
+    }
+
     private NutritionTarget findTarget(Long userId, LocalDate date) {
         return nutritionTargetMapper.selectOne(
                 new LambdaQueryWrapper<NutritionTarget>()
@@ -301,11 +393,12 @@ public class NutritionService {
             throw new BusinessException(
                     "FOOD_UNIT_NOT_SUPPORTED",
                     "该食物不支持单位: " + normalizedUnit,
-                    HttpStatus.UNPROCESSABLE_ENTITY);
+                    HttpStatus.UNPROCESSABLE_CONTENT);
         }
         return rows.stream()
                 .min(Comparator
-                        .comparing((FoodNutrition row) -> (BigDecimal.valueOf(100).compareTo(row.getServingAmount()) != 0))
+                        .comparing(
+                                (FoodNutrition row) -> (BigDecimal.valueOf(100).compareTo(row.getServingAmount()) != 0))
                         .thenComparing(FoodNutrition::getId))
                 .orElseThrow();
     }
@@ -380,7 +473,8 @@ public class NutritionService {
         return switch (metric) {
             case "CALORIES" -> new MetricValue(summary.getConsumedCalories(), summary.getTargetCalories());
             case "PROTEIN" -> new MetricValue(summary.getConsumedProteinG(), summary.getTargetProteinG());
-            case "CARBOHYDRATE" -> new MetricValue(summary.getConsumedCarbohydrateG(), summary.getTargetCarbohydrateG());
+            case "CARBOHYDRATE" ->
+                new MetricValue(summary.getConsumedCarbohydrateG(), summary.getTargetCarbohydrateG());
             case "FAT" -> new MetricValue(summary.getConsumedFatG(), summary.getTargetFatG());
             case "FIBER" -> new MetricValue(summary.getConsumedFiberG(), summary.getTargetFiberG());
             default -> throw new BusinessException("VALIDATION_ERROR", "营养趋势指标不支持: " + metric, HttpStatus.BAD_REQUEST);
@@ -423,22 +517,28 @@ public class NutritionService {
                 target.getSource(), toUtc(target.getCreatedAt()), toUtc(target.getUpdatedAt()));
     }
 
-    private MealRecordResponse toMealRecordResponse(MealRecord record, List<MealRecordItem> items) {
-        List<MealRecordResponse.ItemResponse> itemResponses = items.stream()
-                .map(item -> new MealRecordResponse.ItemResponse(
-                        item.getFoodId(), item.getFoodNameSnapshot(), item.getAmount(), item.getUnit(),
-                        new MealRecordResponse.NutritionResponse(
-                                item.getEstimatedCalories(), item.getEstimatedProteinG(),
-                                item.getEstimatedCarbohydrateG(), item.getEstimatedFatG(), item.getEstimatedFiberG()),
-                        item.getConfidence(), item.getConfirmedByUser()))
-                .toList();
+    private MealRecordResponse toMealRecordResponse(
+            MealRecord record,
+            List<MealRecordItem> items) {
+
+        List<MealRecordResponse.ItemResponse> itemResponses = toItemResponses(items);
+
         return new MealRecordResponse(
-                record.getId(), toUtc(record.getEatenAt()), record.getMealType(), itemResponses,
+                record.getId(),
+                toUtc(record.getEatenAt()),
+                record.getMealType(),
+                itemResponses,
                 new MealRecordResponse.NutritionResponse(
-                        record.getTotalCalories(), record.getTotalProteinG(),
-                        record.getTotalCarbohydrateG(), record.getTotalFatG(), record.getTotalFiberG()),
-                record.getInputSource(), record.getNote(), record.getConfirmedByUser(),
-                toUtc(record.getCreatedAt()), toUtc(record.getUpdatedAt()));
+                        record.getTotalCalories(),
+                        record.getTotalProteinG(),
+                        record.getTotalCarbohydrateG(),
+                        record.getTotalFatG(),
+                        record.getTotalFiberG()),
+                record.getInputSource(),
+                record.getNote(),
+                record.getConfirmedByUser(),
+                toUtc(record.getCreatedAt()),
+                toUtc(record.getUpdatedAt()));
     }
 
     private WaterRecordResponse toWaterResponse(WaterRecord record) {
@@ -513,5 +613,67 @@ public class NutritionService {
                     fatG.add(Objects.requireNonNullElse(other.fatG(), BigDecimal.ZERO)),
                     fiberG.add(Objects.requireNonNullElse(other.fiberG(), BigDecimal.ZERO)));
         }
+
+    }
+
+    private record CalculatedMeal(List<MealRecordItem> items, NutritionTotals totals) {
+    }
+
+    private CalculatedMeal calculateMeal(MealRecordCreateRequest request, String inputSource) {
+        List<MealRecordItem> items = new ArrayList<>();
+        NutritionTotals totals = NutritionTotals.empty();
+
+        for (MealRecordCreateRequest.Item input : request.items()) {
+            Food food = requireActiveFood(input.foodId());
+            FoodNutrition nutrition = findNutrition(food.getId(), input.unit());
+
+            BigDecimal multiplier = input.amount().divide(
+                    nutrition.getServingAmount(), 8, RoundingMode.HALF_UP);
+
+            NutritionTotals itemTotals = new NutritionTotals(
+                    multiply(nutrition.getCalories(), multiplier),
+                    multiply(nutrition.getProteinG(), multiplier),
+                    multiply(nutrition.getCarbohydrateG(), multiplier),
+                    multiply(nutrition.getFatG(), multiplier),
+                    multiply(nutrition.getFiberG(), multiplier));
+
+            totals = totals.add(itemTotals);
+
+            MealRecordItem item = new MealRecordItem();
+            item.setFoodId(food.getId());
+            item.setFoodNameSnapshot(food.getName());
+            item.setAmount(input.amount());
+            item.setUnit(input.unit().trim());
+            item.setEstimatedCalories(itemTotals.calories());
+            item.setEstimatedProteinG(itemTotals.proteinG());
+            item.setEstimatedCarbohydrateG(itemTotals.carbohydrateG());
+            item.setEstimatedFatG(itemTotals.fatG());
+            item.setEstimatedFiberG(itemTotals.fiberG());
+            item.setInputSource(inputSource);
+            item.setConfidence(BigDecimal.ONE.setScale(3));
+            item.setConfirmedByUser(input.confirmedByUser() == null || input.confirmedByUser());
+
+            items.add(item);
+        }
+
+        return new CalculatedMeal(items, totals);
+    }
+
+    private List<MealRecordResponse.ItemResponse> toItemResponses(List<MealRecordItem> items) {
+        return items.stream()
+                .map(item -> new MealRecordResponse.ItemResponse(
+                        item.getFoodId(),
+                        item.getFoodNameSnapshot(),
+                        item.getAmount(),
+                        item.getUnit(),
+                        new MealRecordResponse.NutritionResponse(
+                                item.getEstimatedCalories(),
+                                item.getEstimatedProteinG(),
+                                item.getEstimatedCarbohydrateG(),
+                                item.getEstimatedFatG(),
+                                item.getEstimatedFiberG()),
+                        item.getConfidence(),
+                        item.getConfirmedByUser()))
+                .toList();
     }
 }

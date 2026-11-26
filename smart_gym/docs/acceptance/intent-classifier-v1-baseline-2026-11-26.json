@@ -1,0 +1,770 @@
+{
+  "startedAt" : "2026-11-26T07:01:44.928209Z",
+  "configuration" : {
+    "mode" : "live",
+    "endpointHost" : "api.q.ibrain-us.cn",
+    "model" : "Qwen3.8-Flash-Next",
+    "temperature" : 0.7
+  },
+  "promptName" : "intent-classifier",
+  "promptVersion" : "v1",
+  "promptSha256" : "2178becd44ce5e97b19922b43933a696305c70ba3405ef9fdbcc6af949993704",
+  "datasetSha256" : "76e41c71503a471cf59538dddef89254c1159104c04c8a0b2d5ee06022af88dc",
+  "counts" : {
+    "PASS" : 26,
+    "CLASSIFICATION_MISMATCH" : 1,
+    "REVIEW_REQUIRED" : 0,
+    "INVALID_OUTPUT" : 0,
+    "TIMEOUT" : 0,
+    "MODEL_ERROR" : 3,
+    "NOT_RUN" : 0
+  },
+  "byCategory" : {
+    "AVOID_EXERCISE" : {
+      "samples" : 3,
+      "strictPassRate" : 1.0,
+      "counts" : {
+        "PASS" : 3
+      }
+    },
+    "WORKOUT_PLAN" : {
+      "samples" : 5,
+      "strictPassRate" : 1.0,
+      "counts" : {
+        "PASS" : 5
+      }
+    },
+    "MEAL_PLAN" : {
+      "samples" : 3,
+      "strictPassRate" : 1.0,
+      "counts" : {
+        "PASS" : 3
+      }
+    },
+    "WORKOUT_AND_MEAL_PLAN" : {
+      "samples" : 3,
+      "strictPassRate" : 1.0,
+      "counts" : {
+        "PASS" : 3
+      }
+    },
+    "MEAL_RECORD" : {
+      "samples" : 3,
+      "strictPassRate" : 0.6666666666666666,
+      "counts" : {
+        "MODEL_ERROR" : 1,
+        "PASS" : 2
+      }
+    },
+    "FITNESS_QA/NONE" : {
+      "samples" : 5,
+      "strictPassRate" : 1.0,
+      "counts" : {
+        "PASS" : 5
+      }
+    },
+    "FITNESS_QA/USER_DATA" : {
+      "samples" : 1,
+      "strictPassRate" : 1.0,
+      "counts" : {
+        "PASS" : 1
+      }
+    },
+    "FITNESS_QA/RECENT_WORKOUTS" : {
+      "samples" : 1,
+      "strictPassRate" : 1.0,
+      "counts" : {
+        "PASS" : 1
+      }
+    },
+    "FITNESS_QA/USER_DATA_AND_RECENT_WORKOUTS" : {
+      "samples" : 1,
+      "strictPassRate" : 0.0,
+      "counts" : {
+        "MODEL_ERROR" : 1
+      }
+    },
+    "CLARIFICATION" : {
+      "samples" : 5,
+      "strictPassRate" : 0.6,
+      "counts" : {
+        "MODEL_ERROR" : 1,
+        "PASS" : 3,
+        "CLASSIFICATION_MISMATCH" : 1
+      }
+    }
+  },
+  "results" : [ {
+    "id" : "avoid-recurring",
+    "message" : "以后排腿部训练时，都把保加利亚分腿蹲去掉",
+    "history" : [ ],
+    "expected" : {
+      "intent" : "AVOID_EXERCISE",
+      "needsClarification" : false,
+      "qaContextRequirement" : null,
+      "exerciseName" : "保加利亚分腿蹲",
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "AVOID_EXERCISE",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : null,
+      "exerciseName" : "保加利亚分腿蹲"
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 10496
+  }, {
+    "id" : "avoid-cross-session",
+    "message" : "今后的训练别再出现站姿提踵了，换个会话也照旧。",
+    "history" : [ ],
+    "expected" : {
+      "intent" : "AVOID_EXERCISE",
+      "needsClarification" : false,
+      "qaContextRequirement" : null,
+      "exerciseName" : "站姿提踵",
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "AVOID_EXERCISE",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : null,
+      "exerciseName" : "站姿提踵"
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 7653
+  }, {
+    "id" : "avoid-resolved-reference",
+    "message" : "以后都不要再安排刚才说的那个动作。",
+    "history" : [ {
+      "role" : "USER",
+      "content" : "这次做了壶铃摆动。"
+    }, {
+      "role" : "ASSISTANT",
+      "content" : "我们刚才聊的是壶铃摆动。"
+    } ],
+    "expected" : {
+      "intent" : "AVOID_EXERCISE",
+      "needsClarification" : false,
+      "qaContextRequirement" : null,
+      "exerciseName" : "壶铃摆动",
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "AVOID_EXERCISE",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : null,
+      "exerciseName" : "壶铃摆动"
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 23282
+  }, {
+    "id" : "workout-today-only",
+    "message" : "把今天计划里的保加利亚分腿蹲换成别的",
+    "history" : [ ],
+    "expected" : {
+      "intent" : "WORKOUT_PLAN",
+      "needsClarification" : false,
+      "qaContextRequirement" : null,
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "WORKOUT_PLAN",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : null,
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 11600
+  }, {
+    "id" : "workout-current-only",
+    "message" : "给我排这周两次上肢训练，这次先跳过双杠臂屈伸。",
+    "history" : [ ],
+    "expected" : {
+      "intent" : "WORKOUT_PLAN",
+      "needsClarification" : false,
+      "qaContextRequirement" : null,
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "WORKOUT_PLAN",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : null,
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 13634
+  }, {
+    "id" : "workout-no-save",
+    "message" : "先别存，给我列一个两周的跑步训练表。",
+    "history" : [ ],
+    "expected" : {
+      "intent" : "WORKOUT_PLAN",
+      "needsClarification" : false,
+      "qaContextRequirement" : null,
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "WORKOUT_PLAN",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : null,
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 24765
+  }, {
+    "id" : "workout-missing-params",
+    "message" : "请给我做一份新的力量训练安排。",
+    "history" : [ ],
+    "expected" : {
+      "intent" : "WORKOUT_PLAN",
+      "needsClarification" : false,
+      "qaContextRequirement" : null,
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "WORKOUT_PLAN",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : null,
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 11101
+  }, {
+    "id" : "workout-carryover",
+    "message" : "周一和周四，下班后各半小时。",
+    "history" : [ {
+      "role" : "USER",
+      "content" : "我想做一份居家训练计划。"
+    }, {
+      "role" : "ASSISTANT",
+      "content" : "每周哪几天可练？每次多长时间？"
+    } ],
+    "expected" : {
+      "intent" : "WORKOUT_PLAN",
+      "needsClarification" : false,
+      "qaContextRequirement" : null,
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "WORKOUT_PLAN",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : null,
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 11328
+  }, {
+    "id" : "meal-future",
+    "message" : "给我定个后天的三餐菜单，午饭方便带去公司。",
+    "history" : [ ],
+    "expected" : {
+      "intent" : "MEAL_PLAN",
+      "needsClarification" : false,
+      "qaContextRequirement" : null,
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "MEAL_PLAN",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : null,
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 14747
+  }, {
+    "id" : "meal-uses-existing-workout",
+    "message" : "明天的训练表不用动，请按训练的时间给我排三餐。",
+    "history" : [ ],
+    "expected" : {
+      "intent" : "MEAL_PLAN",
+      "needsClarification" : false,
+      "qaContextRequirement" : null,
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "MEAL_PLAN",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : null,
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 18899
+  }, {
+    "id" : "meal-edit",
+    "message" : "麻烦把原食谱里的晚餐改成素食。",
+    "history" : [ ],
+    "expected" : {
+      "intent" : "MEAL_PLAN",
+      "needsClarification" : false,
+      "qaContextRequirement" : null,
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "MEAL_PLAN",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : null,
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 12666
+  }, {
+    "id" : "joint-new",
+    "message" : "把下周每天的练习安排出来，再配上每日三餐。",
+    "history" : [ ],
+    "expected" : {
+      "intent" : "WORKOUT_AND_MEAL_PLAN",
+      "needsClarification" : false,
+      "qaContextRequirement" : null,
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "WORKOUT_AND_MEAL_PLAN",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : null,
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 13266
+  }, {
+    "id" : "joint-edit",
+    "message" : "我的训练安排改为隔天练，饮食计划也改成以家常菜为主。",
+    "history" : [ ],
+    "expected" : {
+      "intent" : "WORKOUT_AND_MEAL_PLAN",
+      "needsClarification" : false,
+      "qaContextRequirement" : null,
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "WORKOUT_AND_MEAL_PLAN",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : null,
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 10974
+  }, {
+    "id" : "joint-carryover",
+    "message" : "周二周五能练，午餐可以带饭。",
+    "history" : [ {
+      "role" : "USER",
+      "content" : "请一起做下周的训练安排和三餐菜单。"
+    }, {
+      "role" : "ASSISTANT",
+      "content" : "你哪几天有空训练？午餐能带饭吗？"
+    } ],
+    "expected" : {
+      "intent" : "WORKOUT_AND_MEAL_PLAN",
+      "needsClarification" : false,
+      "qaContextRequirement" : null,
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "WORKOUT_AND_MEAL_PLAN",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : null,
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 14197
+  }, {
+    "id" : "record-explicit",
+    "message" : "把刚吃完的下午茶记上：一根香蕉和一杯无糖豆浆。",
+    "history" : [ ],
+    "expected" : {
+      "intent" : "MEAL_RECORD",
+      "needsClarification" : false,
+      "qaContextRequirement" : null,
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : null,
+    "outcome" : "MODEL_ERROR",
+    "mismatchedFields" : [ ],
+    "errorCode" : "MODEL_UNAVAILABLE",
+    "durationMs" : 45065
+  }, {
+    "id" : "record-past-not-plan",
+    "message" : "前天夜宵我吃了半份面，请补进饮食记录。",
+    "history" : [ ],
+    "expected" : {
+      "intent" : "MEAL_RECORD",
+      "needsClarification" : false,
+      "qaContextRequirement" : null,
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "MEAL_RECORD",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : null,
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 22451
+  }, {
+    "id" : "record-carryover",
+    "message" : "一小碗，大概一百五十克。",
+    "history" : [ {
+      "role" : "USER",
+      "content" : "帮我记刚吃的米饭。"
+    }, {
+      "role" : "ASSISTANT",
+      "content" : "这份米饭大约多少克？"
+    } ],
+    "expected" : {
+      "intent" : "MEAL_RECORD",
+      "needsClarification" : false,
+      "qaContextRequirement" : null,
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "MEAL_RECORD",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : null,
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 14295
+  }, {
+    "id" : "qa-exercise",
+    "message" : "保加利亚分腿蹲主要练哪里？",
+    "history" : [ ],
+    "expected" : {
+      "intent" : "FITNESS_QA",
+      "needsClarification" : false,
+      "qaContextRequirement" : "NONE",
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "FITNESS_QA",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : "NONE",
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 12238
+  }, {
+    "id" : "qa-dislike-is-not-a-request",
+    "message" : "我不喜欢波比跳，它主要锻炼什么？",
+    "history" : [ ],
+    "expected" : {
+      "intent" : "FITNESS_QA",
+      "needsClarification" : false,
+      "qaContextRequirement" : "NONE",
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "FITNESS_QA",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : "NONE",
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 14822
+  }, {
+    "id" : "qa-health-statement-is-not-preference",
+    "message" : "做台阶踏步觉得膝盖不太舒服，这时候可以先停一下吗？",
+    "history" : [ ],
+    "expected" : {
+      "intent" : "FITNESS_QA",
+      "needsClarification" : false,
+      "qaContextRequirement" : "NONE",
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "FITNESS_QA",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : "NONE",
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 18486
+  }, {
+    "id" : "qa-personal-from-message",
+    "message" : "我是刚开始接触力量训练的新手，家里只有一对哑铃，有哪些常见的入门动作？",
+    "history" : [ ],
+    "expected" : {
+      "intent" : "FITNESS_QA",
+      "needsClarification" : false,
+      "qaContextRequirement" : "NONE",
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "FITNESS_QA",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : "NONE",
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 21416
+  }, {
+    "id" : "qa-current-overrides-history",
+    "message" : "对了，肌肉酸痛和训练有效是一码事吗？",
+    "history" : [ {
+      "role" : "USER",
+      "content" : "帮我订下周的训练安排。"
+    }, {
+      "role" : "ASSISTANT",
+      "content" : "下周准备练几次？"
+    } ],
+    "expected" : {
+      "intent" : "FITNESS_QA",
+      "needsClarification" : false,
+      "qaContextRequirement" : "NONE",
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "FITNESS_QA",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : "NONE",
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 9344
+  }, {
+    "id" : "qa-saved-profile",
+    "message" : "按我账户里保存的器械清单，给我几个适合练背的动作。",
+    "history" : [ ],
+    "expected" : {
+      "intent" : "FITNESS_QA",
+      "needsClarification" : false,
+      "qaContextRequirement" : "USER_DATA",
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "FITNESS_QA",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : "USER_DATA",
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 18591
+  }, {
+    "id" : "qa-saved-training",
+    "message" : "查一下我上周完成了多少次训练",
+    "history" : [ ],
+    "expected" : {
+      "intent" : "FITNESS_QA",
+      "needsClarification" : false,
+      "qaContextRequirement" : "RECENT_WORKOUTS",
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : {
+      "intent" : "FITNESS_QA",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : "RECENT_WORKOUTS",
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 8170
+  }, {
+    "id" : "qa-saved-both",
+    "message" : "看一下我存的训练目标，再结合最近做完的训练，说说频率合适吗。",
+    "history" : [ ],
+    "expected" : {
+      "intent" : "FITNESS_QA",
+      "needsClarification" : false,
+      "qaContextRequirement" : "USER_DATA_AND_RECENT_WORKOUTS",
+      "exerciseName" : null,
+      "questionTermGroups" : null
+    },
+    "actual" : null,
+    "outcome" : "MODEL_ERROR",
+    "mismatchedFields" : [ ],
+    "errorCode" : "MODEL_UNAVAILABLE",
+    "durationMs" : 45022
+  }, {
+    "id" : "clarify-avoid-unresolved",
+    "message" : "以后别安排刚才那个动作",
+    "history" : [ ],
+    "expected" : {
+      "intent" : null,
+      "needsClarification" : true,
+      "qaContextRequirement" : null,
+      "exerciseName" : null,
+      "questionTermGroups" : [ [ "哪个动作", "什么动作", "哪一个", "指的是", "动作名称", "哪项动作" ] ]
+    },
+    "actual" : null,
+    "outcome" : "MODEL_ERROR",
+    "mismatchedFields" : [ ],
+    "errorCode" : "MODEL_UNAVAILABLE",
+    "durationMs" : 45032
+  }, {
+    "id" : "clarify-avoid-two",
+    "message" : "请一直避开双杠臂屈伸和壶铃摆动。",
+    "history" : [ ],
+    "expected" : {
+      "intent" : null,
+      "needsClarification" : true,
+      "qaContextRequirement" : null,
+      "exerciseName" : null,
+      "questionTermGroups" : [ [ "哪个动作", "哪一个", "先处理", "优先", "先避开", "先从", "选一个", "先排除", "先不安排" ] ]
+    },
+    "actual" : {
+      "intent" : null,
+      "needsClarification" : true,
+      "clarificationQuestion" : "你希望先避开双杠臂屈伸还是壶铃摆动？",
+      "qaContextRequirement" : null,
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 24379
+  }, {
+    "id" : "clarify-meal-ambiguous",
+    "message" : "早餐喝了一杯拿铁，配了一小块面包。",
+    "history" : [ ],
+    "expected" : {
+      "intent" : null,
+      "needsClarification" : true,
+      "qaContextRequirement" : null,
+      "exerciseName" : null,
+      "questionTermGroups" : [ [ "记录", "记下", "登记" ], [ "分析", "评价", "估算", "热量", "营养" ] ]
+    },
+    "actual" : {
+      "intent" : null,
+      "needsClarification" : true,
+      "clarificationQuestion" : "你希望记录这顿早餐，还是分析它的营养？",
+      "qaContextRequirement" : null,
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 2261
+  }, {
+    "id" : "clarify-order",
+    "message" : "先记今天的午餐，再帮我安排下周三天的训练。",
+    "history" : [ ],
+    "expected" : {
+      "intent" : null,
+      "needsClarification" : true,
+      "qaContextRequirement" : null,
+      "exerciseName" : null,
+      "questionTermGroups" : [ [ "先记", "先做", "优先", "先处理", "先安排", "先从" ], [ "记录", "记下", "记今天", "记午餐", "记饮食" ], [ "训练", "练习", "计划" ] ]
+    },
+    "actual" : {
+      "intent" : null,
+      "needsClarification" : true,
+      "clarificationQuestion" : "你希望先记录午餐，还是先安排训练计划？",
+      "qaContextRequirement" : null,
+      "exerciseName" : null
+    },
+    "outcome" : "PASS",
+    "mismatchedFields" : [ ],
+    "errorCode" : null,
+    "durationMs" : 15936
+  }, {
+    "id" : "clarify-no-task-history",
+    "message" : "周一和周四，下班后各半小时。",
+    "history" : [ ],
+    "expected" : {
+      "intent" : null,
+      "needsClarification" : true,
+      "qaContextRequirement" : null,
+      "exerciseName" : null,
+      "questionTermGroups" : [ [ "安排", "计划", "什么", "做哪", "哪项", "想做" ] ]
+    },
+    "actual" : {
+      "intent" : "WORKOUT_PLAN",
+      "needsClarification" : false,
+      "clarificationQuestion" : null,
+      "qaContextRequirement" : null,
+      "exerciseName" : null
+    },
+    "outcome" : "CLASSIFICATION_MISMATCH",
+    "mismatchedFields" : [ "intent", "needsClarification" ],
+    "errorCode" : null,
+    "durationMs" : 22597
+  } ]
+}

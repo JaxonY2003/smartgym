@@ -16,6 +16,7 @@ import java.util.Set;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -26,6 +27,8 @@ import com.jaxon.smart_gym.common.response.PageResponse;
 import com.jaxon.smart_gym.nutrition.internal.dto.request.MealPlanCreateRequest;
 import com.jaxon.smart_gym.nutrition.internal.dto.request.MealPlanReplaceItemRequest;
 import com.jaxon.smart_gym.nutrition.internal.dto.request.MealPlanUpdateRequest;
+import com.jaxon.smart_gym.nutrition.internal.dto.response.MealPlanDraft;
+import com.jaxon.smart_gym.nutrition.internal.dto.response.MealPlanFoodCandidate;
 import com.jaxon.smart_gym.nutrition.internal.dto.response.MealPlanResponse;
 import com.jaxon.smart_gym.nutrition.internal.entity.Food;
 import com.jaxon.smart_gym.nutrition.internal.entity.FoodAllergen;
@@ -51,6 +54,8 @@ import tools.jackson.databind.json.JsonMapper;
 public class MealPlanService {
 
     private static final String MANUAL = "MANUAL";
+    private static final String AGENT = "AGENT";
+    private static final Set<String> REQUIRED_MEALS = Set.of("BREAKFAST", "LUNCH", "DINNER");
     private static final String DRAFT = "DRAFT";
     private static final String ACTIVE = "ACTIVE";
     private static final String ARCHIVED = "ARCHIVED";
@@ -116,15 +121,167 @@ public class MealPlanService {
 
     @Transactional
     public MealPlanResponse createPlan(Long userId, MealPlanCreateRequest request) {
-        Set<Long> allergyIds = activeAllergenIds(userId);
-        List<PreparedMeal> preparedMeals = prepareMeals(request.meals(), allergyIds);
+        var preparedMeals = prepareMeals(request.meals(), activeAllergenIds(userId));
+        return persistPlan(userId, request, preparedMeals, MANUAL, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<MealPlanFoodCandidate> listAgentCandidates(Long userId) {
+        verifySupportedDiet(userId);
+        return mealPlanMapper.listAgentCandidates(userId);
+    }
+
+    @Transactional(readOnly = true)
+    public MealPlanDraft previewSingleDay(Long userId, MealPlanCreateRequest request) {
+        return toDraft(request, prepareAgentMeals(userId, request));
+    }
+
+    /** The confirmation transaction already owns the user's row lock. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Long createConfirmedAgentPlan(Long userId, String runId, MealPlanDraft draft) {
+        var request = requestFromDraft(draft);
+        List<PreparedMeal> meals;
+        try {
+            meals = prepareAgentMeals(userId, request);
+        } catch (BusinessException exception) {
+            switch (exception.getCode()) {
+                case "FOOD_NOT_FOUND", "FOOD_UNIT_NOT_SUPPORTED", "FOOD_ALLERGEN_CONFLICT",
+                        "MEAL_PLAN_DIET_RESTRICTION", "MEAL_PLAN_DISLIKED_FOOD" -> throw conditionsChanged();
+                default -> throw exception;
+            }
+        }
+        // Rebuild the same canonical snapshot and persist the already validated calculation.
+        var current = toDraft(request, meals);
+        if (!current.equals(draftWithCanonicalNumbers(draft))) {
+            throw conditionsChanged();
+        }
+        return persistPlan(userId, request, meals, AGENT, runId).id();
+    }
+
+    @Transactional(readOnly = true)
+    public Long findLinkedPlanId(Long userId, String runId, boolean agentOnly) {
+        var plan = mealPlanMapper.selectOne(new LambdaQueryWrapper<MealPlan>()
+                .eq(MealPlan::getUserId, userId).eq(MealPlan::getConfirmedRunId, runId)
+                .eq(agentOnly, MealPlan::getSource, AGENT));
+        return plan == null ? null : plan.getId();
+    }
+
+    private List<PreparedMeal> prepareAgentMeals(Long userId, MealPlanCreateRequest request) {
+        validateAgentRequest(request);
+        verifySupportedDiet(userId);
+        var meals = prepareMeals(request.meals(), activeAllergenIds(userId));
+        for (var meal : meals) {
+            for (var item : meal.items()) {
+                if (mealPlanMapper.isDislikedFood(userId, item.food().getId(), item.food().getName())) {
+                    throw new BusinessException("MEAL_PLAN_DISLIKED_FOOD", "计划包含饮食档案中不喜欢的食物",
+                            HttpStatus.UNPROCESSABLE_CONTENT);
+                }
+            }
+        }
+        return meals;
+    }
+
+    private void verifySupportedDiet(Long userId) {
+        if (mealPlanMapper.hasUnverifiableDietRestrictions(userId)) {
+            throw new BusinessException("MEAL_PLAN_DIET_RESTRICTION",
+                    "当前食物库无法核验此饮食限制，请在饮食页手动选择食物。", HttpStatus.UNPROCESSABLE_CONTENT);
+        }
+    }
+
+    private void validateAgentRequest(MealPlanCreateRequest request) {
+        if (request == null || request.name() == null || request.name().isBlank()
+                || request.name().length() > 128 || request.date() == null
+                || (request.goal() != null && request.goal().length() > 32)
+                || request.meals() == null || request.meals().size() != REQUIRED_MEALS.size()) {
+            throw invalidDraft();
+        }
+        var mealTypes = new HashSet<String>();
+        for (var meal : request.meals()) {
+            if (meal == null || meal.mealType() == null || !REQUIRED_MEALS.contains(meal.mealType())
+                    || !mealTypes.add(meal.mealType()) || meal.items() == null
+                    || meal.items().isEmpty() || meal.items().size() > 6) {
+                throw invalidDraft();
+            }
+            var foodIds = new HashSet<Long>();
+            for (var item : meal.items()) {
+                if (item == null || item.foodId() == null || item.foodId() <= 0
+                        || !foodIds.add(item.foodId()) || item.amount() == null
+                        || item.amount().compareTo(new BigDecimal("0.001")) < 0
+                        || item.amount().compareTo(new BigDecimal("1000")) > 0
+                        || item.amount().stripTrailingZeros().scale() > 3
+                        || !("g".equals(item.unit()) || "ml".equals(item.unit()))) {
+                    throw invalidDraft();
+                }
+            }
+        }
+    }
+
+    private MealPlanCreateRequest requestFromDraft(MealPlanDraft draft) {
+        if (draft == null || draft.meals() == null) {
+            throw invalidDraft();
+        }
+        var meals = draft.meals().stream().map(meal -> {
+            if (meal == null || meal.items() == null) throw invalidDraft();
+            var items = meal.items().stream().map(item -> {
+                if (item == null) throw invalidDraft();
+                return new MealPlanCreateRequest.ItemRequest(item.foodId(), item.amount(), item.unit(), null);
+            }).toList();
+            return new MealPlanCreateRequest.MealRequest(meal.mealType(), meal.time(), items, null);
+        }).toList();
+        return new MealPlanCreateRequest(draft.name(), draft.date(), draft.goal(), meals, List.of());
+    }
+
+    private MealPlanDraft toDraft(MealPlanCreateRequest request, List<PreparedMeal> meals) {
+        var snapshots = meals.stream().map(meal -> new MealPlanDraft.Meal(
+                meal.mealType(), meal.time(), meal.items().stream().map(item -> new MealPlanDraft.Item(
+                        item.food().getId(), item.food().getName(), item.amount().stripTrailingZeros(), item.unit(),
+                        estimated(item.totals()))).toList(), estimated(sumMeals(List.of(meal))))).toList();
+        return new MealPlanDraft(request.name().trim(), request.date(), normalizeNullableUpper(request.goal()),
+                snapshots, estimated(sumMeals(meals)));
+    }
+
+    private MealPlanDraft draftWithCanonicalNumbers(MealPlanDraft draft) {
+        var meals = draft.meals().stream().map(meal -> new MealPlanDraft.Meal(meal.mealType(), meal.time(),
+                meal.items().stream().map(item -> new MealPlanDraft.Item(item.foodId(), item.foodNameSnapshot(),
+                        item.amount().stripTrailingZeros(), item.unit(), canonical(item.estimatedNutrition()))).toList(),
+                canonical(meal.estimatedNutrition()))).toList();
+        return new MealPlanDraft(draft.name(), draft.date(), draft.goal(), meals, canonical(draft.totalNutrition()));
+    }
+
+    private MealPlanResponse.EstimatedNutrition estimated(NutritionTotals totals) {
+        return canonical(new MealPlanResponse.EstimatedNutrition(totals.calories(), totals.proteinG(),
+                totals.carbohydrateG(), totals.fatG(), totals.fiberG()));
+    }
+
+    private MealPlanResponse.EstimatedNutrition canonical(MealPlanResponse.EstimatedNutrition value) {
+        if (value == null || value.calories() == null || value.proteinG() == null
+                || value.carbohydrateG() == null || value.fatG() == null || value.fiberG() == null) {
+            throw invalidDraft();
+        }
+        return new MealPlanResponse.EstimatedNutrition(value.calories().stripTrailingZeros(),
+                value.proteinG().stripTrailingZeros(), value.carbohydrateG().stripTrailingZeros(),
+                value.fatG().stripTrailingZeros(), value.fiberG().stripTrailingZeros());
+    }
+
+    private BusinessException invalidDraft() {
+        return new BusinessException("AGENT_DRAFT_INVALID", "单日饮食计划草稿不完整或无效", HttpStatus.CONFLICT);
+    }
+
+    private BusinessException conditionsChanged() {
+        return new BusinessException("AGENT_CONFIRMATION_CONDITIONS_CHANGED",
+                "食物数据或饮食限制已变化，请重新生成计划", HttpStatus.CONFLICT);
+    }
+
+    private MealPlanResponse persistPlan(Long userId, MealPlanCreateRequest request,
+            List<PreparedMeal> preparedMeals, String source, String runId) {
         NutritionTotals totals = sumMeals(preparedMeals);
         LocalDate date = request.date();
 
         MealPlan plan = new MealPlan();
         plan.setUserId(userId);
         plan.setName(request.name().trim());
-        plan.setSource(MANUAL);
+        plan.setSource(source);
+        plan.setConfirmedRunId(runId);
         plan.setGoal(normalizeNullableUpper(request.goal()));
         plan.setStatus(DRAFT);
         plan.setStartsOn(date);
@@ -307,6 +464,7 @@ public class MealPlanService {
                 new LambdaQueryWrapper<FoodNutrition>()
                         .eq(FoodNutrition::getFoodId, foodId)
                         .eq(FoodNutrition::getServingUnit, unit)
+                        .gt(FoodNutrition::getServingAmount, BigDecimal.ZERO)
                         .orderByAsc(FoodNutrition::getId));
         if (rows.isEmpty()) {
             throw new BusinessException(

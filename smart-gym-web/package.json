@@ -5,6 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "node --test tests/*.test.mjs",
+    "test:browser": "node tests/agent-confirmation.browser.mjs",
+    "test:browser:admin": "node tests/admin.browser.mjs",
+    "test:browser:adjustment": "node tests/workout-adjustment.browser.mjs",
+    "test:browser:recovery": "node tests/agent-run-recovery.browser.mjs",
     "build": "vue-tsc -b && vite build",
     "preview": "vite preview"
   },

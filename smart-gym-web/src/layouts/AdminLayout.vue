@@ -8,13 +8,17 @@ const auth = useAuthStore()
 
 const menus = [
   { path: '/admin', title: '用户管理' },
+  { path: '/admin/catalog', title: '公共目录' },
   { path: '/admin/agent-logs', title: 'Agent 日志' },
-  { path: '/admin/prompts', title: 'Prompt 版本' },
+  { path: '/admin/knowledge', title: '知识库' },
 ]
 
-function handleLogout() {
-  auth.clearLocal()
-  router.push('/login')
+async function handleLogout() {
+  try {
+    await auth.logout()
+  } finally {
+    await router.push('/login')
+  }
 }
 </script>
 
@@ -29,7 +33,7 @@ function handleLogout() {
       </el-menu>
       <div class="back">
         <router-link to="/dashboard">返回会员端</router-link>
-        <a href="javascript:void(0)" @click="handleLogout">退出登录</a>
+        <el-button link @click="handleLogout">退出登录</el-button>
       </div>
     </el-aside>
     <el-main class="main">
@@ -54,4 +58,18 @@ function handleLogout() {
   font-size: 13px;
 }
 .main { background: var(--el-fill-color-lighter); }
+.main :deep(.admin-page) { min-width: 0; max-width: 1500px; margin: 0 auto; padding: 20px; background: var(--el-bg-color); border-radius: 8px; }
+.main :deep(h1) { margin: 0 0 18px; font-size: 22px; }
+.main :deep(.admin-filters .el-select) { min-width: 134px; }
+.main :deep(.el-pagination) { margin-top: 16px; flex-wrap: wrap; }
+@media (max-width: 720px) {
+  .layout { flex-direction: column; }
+  .aside { width: 100% !important; flex-shrink: 0; border-right: 0; border-bottom: 1px solid var(--el-border-color-light); }
+  .brand { height: 36px; }
+  .aside :deep(.el-menu) { display: flex; flex-wrap: wrap; border-right: 0; }
+  .aside :deep(.el-menu-item) { height: 36px; padding-inline: 10px; }
+  .back { flex-direction: row; align-items: center; }
+  .main { padding: 8px; }
+  .main :deep(.admin-page) { padding: 12px; }
+}
 </style>

@@ -9,14 +9,15 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.Collections;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -58,6 +59,7 @@ public class WorkoutService {
     private static final String IN_PROGRESS = "IN_PROGRESS";
     private static final String COMPLETED = "COMPLETED";
     private static final String CANCELLED = "CANCELLED";
+    private static final String AGENT = "AGENT";
 
     private final WorkoutPlanMapper workoutPlanMapper;
     private final WorkoutPlanDayMapper workoutPlanDayMapper;
@@ -66,7 +68,7 @@ public class WorkoutService {
     private final WorkoutSetRecordMapper workoutSetRecordMapper;
     private final WorkoutFeedbackMapper workoutFeedbackMapper;
     private final ExerciseMapper exerciseMapper;
-    private final JsonMapper objectMapper;
+    private final JsonMapper jsonMapper;
     private final Clock clock;
 
     public WorkoutService(
@@ -77,7 +79,7 @@ public class WorkoutService {
             WorkoutSetRecordMapper workoutSetRecordMapper,
             WorkoutFeedbackMapper workoutFeedbackMapper,
             ExerciseMapper exerciseMapper,
-            JsonMapper objectMapper,
+            JsonMapper jsonMapper,
             Clock clock) {
         this.workoutPlanMapper = workoutPlanMapper;
         this.workoutPlanDayMapper = workoutPlanDayMapper;
@@ -86,7 +88,7 @@ public class WorkoutService {
         this.workoutSetRecordMapper = workoutSetRecordMapper;
         this.workoutFeedbackMapper = workoutFeedbackMapper;
         this.exerciseMapper = exerciseMapper;
-        this.objectMapper = objectMapper;
+        this.jsonMapper = jsonMapper;
         this.clock = clock;
     }
 
@@ -188,6 +190,123 @@ public class WorkoutService {
             }
         }
         return getPlan(userId, plan.getId());
+    }
+
+    /**
+     * 将已经通过确认流程校验的 Agent 草稿保存为正式训练计划。
+     *
+     * 调用前提：
+     * 1. 调用方已经开启数据库事务。
+     * 2. 调用方已经检查 Run 归属、待确认状态和过期时间。
+     * 3. 调用方已经对草稿及当前业务条件执行最终校验。
+     *
+     * 本方法只负责：
+     * 1. 复用现有计划、训练日和动作保存逻辑。
+     * 2. 保存 Agent 来源、Run 关联、警告和假设。
+     *
+     * 任意一步失败，异常继续向外抛出，由外层事务整体回滚。
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public WorkoutPlanResponse createConfirmedAgentPlan(
+            Long userId,
+            String runId,
+            WorkoutPlanCreateRequest request,
+            List<String> warnings,
+            List<String> assumptions) {
+
+        /*
+         * 一、检查内部调用参数。
+         *
+         * 这里的 userId 和 runId 必须来自服务端确认流程，
+         * 不能直接信任前端传入的用户身份或计划内容。
+         */
+        if (userId == null || userId <= 0) {
+            throw new IllegalArgumentException("userId 必须大于 0");
+        }
+        if (runId == null || runId.isBlank() || runId.length() > 64) {
+            throw new IllegalArgumentException(
+                    "runId 不能为空，且不能超过 64 个字符");
+        }
+
+        Objects.requireNonNull(request, "训练计划不能为空");
+        /*
+         * 复制一份列表快照：
+         * - 不修改调用方的原列表。
+         * - 保留原始顺序。
+         * - 拒绝 null 列表和 null 元素。
+         *
+         * 警告及假设的数量、字符串长度等规则，
+         * 由上层已有的 WorkoutPlanDraftValidator 负责校验。
+         */
+        List<String> warningsSnapshot = List.copyOf(
+                Objects.requireNonNull(warnings, "warnings 不能为空"));
+        List<String> assumptionsSnapshot = List.copyOf(
+                Objects.requireNonNull(assumptions, "assumptions 不能为空"));
+
+        /*
+         * 二、先完成 JSON 序列化。
+         *
+         * 序列化失败时，不需要先产生数据库写入。
+         * 使用项目已经注入的 tools.jackson JsonMapper。
+         */
+        String warningsJson = jsonMapper.writeValueAsString(warningsSnapshot);
+        String assumptionsJson = jsonMapper.writeValueAsString(assumptionsSnapshot);
+
+        /*
+         * 三、复用现有保存逻辑。
+         *
+         * createPlan() 已经负责：
+         * - 保存 workout_plan。
+         * - 保存 workout_plan_day。
+         * - 保存 workout_plan_exercise。
+         * - 检查动作 ACTIVE 状态。
+         * - 检查日期和次数范围。
+         *
+         * 此时新计划暂时是 MANUAL / DRAFT，
+         * 后面在同一个事务内补齐 Agent 元数据。
+         */
+        WorkoutPlanResponse created = createPlan(userId, request);
+
+        /*
+         * 四、仅更新本次刚创建的计划。
+         *
+         * 条件限定：
+         * - 计划 ID 正确。
+         * - 属于当前用户。
+         * - 仍为新建时的 MANUAL / DRAFT。
+         * - 尚未关联 Run。
+         * - 尚未删除。
+         */
+        int affectedRows = workoutPlanMapper.update(
+                null,
+                new LambdaUpdateWrapper<WorkoutPlan>()
+                        .eq(WorkoutPlan::getId, created.id())
+                        .eq(WorkoutPlan::getUserId, userId)
+                        .eq(WorkoutPlan::getSource, MANUAL)
+                        .eq(WorkoutPlan::getStatus, DRAFT)
+                        .isNull(WorkoutPlan::getConfirmedRunId)
+                        .isNull(WorkoutPlan::getDeletedAt)
+                        .set(WorkoutPlan::getSource, AGENT)
+                        .set(WorkoutPlan::getConfirmedRunId, runId)
+                        .set(WorkoutPlan::getWarningsJson, warningsJson)
+                        .set(
+                                WorkoutPlan::getAssumptionsJson,
+                                assumptionsJson));
+
+        if (affectedRows != 1) {
+            throw new IllegalStateException(
+                    "保存 Agent 训练计划元数据失败，预期更新 1 行，实际更新 "
+                            + affectedRows + " 行");
+        }
+        /*
+         * 五、重新查询完整响应。
+         *
+         * created 是补齐元数据之前的响应，其中 source 仍为 MANUAL。
+         * 因此不能直接 return created。
+         *
+         * 这是首次创建过程的一部分，version 继续保持 1。
+         */
+        return getPlan(userId, created.id());
     }
 
     @Transactional
@@ -359,6 +478,36 @@ public class WorkoutService {
     }
 
     @Transactional(readOnly = true)
+    public List<WorkoutSessionResponse> listRecentCompletedForAdjustment(
+            Long userId, WorkoutSessionResponse anchor) {
+
+        LocalDateTime cutoff = toUtc(anchor.startedAt());
+        if (cutoff == null) {
+            return List.of();
+        }
+
+        var query = new LambdaQueryWrapper<WorkoutSession>()
+                .eq(WorkoutSession::getUserId, userId)
+                .eq(WorkoutSession::getPlanId, anchor.planId())
+                .eq(WorkoutSession::getPlanDayId, anchor.planDayId())
+                .eq(WorkoutSession::getStatus, COMPLETED)
+                .and(beforeOrAtAnchor -> beforeOrAtAnchor
+                        .lt(WorkoutSession::getStartedAt, cutoff)
+                        .or(sameTime -> sameTime
+                                .eq(WorkoutSession::getStartedAt, cutoff)
+                                .le(WorkoutSession::getId, anchor.id())))
+                .orderByDesc(WorkoutSession::getStartedAt)
+                .orderByDesc(WorkoutSession::getId)
+                .last("LIMIT 3");
+
+        return workoutSessionMapper.selectList(query).stream()
+                .map(session -> Objects.equals(session.getId(), anchor.id())
+                        ? anchor
+                        : toSessionResponse(session))
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
     public WorkoutSessionResponse getSession(Long userId, Long sessionId) {
         WorkoutSession session = requireSession(userId, sessionId);
         return toSessionResponse(session);
@@ -369,6 +518,9 @@ public class WorkoutService {
             Long userId,
             Long sessionId,
             WorkoutFeedbackRequest request) {
+
+        lockPlanOwner(userId);
+
         WorkoutSession session = requireSession(userId, sessionId);
         WorkoutFeedback feedback = new WorkoutFeedback();
         feedback.setSessionId(session.getId());
@@ -504,7 +656,8 @@ public class WorkoutService {
         List<WorkoutFeedback> feedbacks = workoutFeedbackMapper.selectList(
                 new LambdaQueryWrapper<WorkoutFeedback>()
                         .eq(WorkoutFeedback::getSessionId, session.getId())
-                        .orderByDesc(WorkoutFeedback::getCreatedAt));
+                        .orderByDesc(WorkoutFeedback::getCreatedAt)
+                        .orderByDesc(WorkoutFeedback::getId));
         List<WorkoutSessionResponse.WorkoutFeedbackResponse> feedbackResponses = feedbacks.stream()
                 .map(feedback -> new WorkoutSessionResponse.WorkoutFeedbackResponse(
                         feedback.getId(),
@@ -553,7 +706,8 @@ public class WorkoutService {
             return List.of();
         }
         try {
-            return objectMapper.readValue(json, new TypeReference<List<String>>() { });
+            return jsonMapper.readValue(json, new TypeReference<List<String>>() {
+            });
         } catch (RuntimeException exception) {
             return Collections.emptyList();
         }

@@ -31,6 +31,21 @@ const router = createRouter({
           component: () => import('@/views/admin/UsersView.vue'),
           meta: { title: '用户管理' },
         },
+        {
+          path: 'catalog',
+          component: () => import('@/views/admin/CatalogView.vue'),
+          meta: { title: '公共目录' },
+        },
+        {
+          path: 'agent-logs',
+          component: () => import('@/views/admin/AgentLogsView.vue'),
+          meta: { title: 'Agent 日志' },
+        },
+        {
+          path: 'knowledge',
+          component: () => import('@/views/admin/KnowledgeView.vue'),
+          meta: { title: '知识库' },
+        },
       ],
     },
     {
@@ -103,7 +118,7 @@ router.beforeEach((to) => {
     if (!auth.user && auth.isLoggedIn) {
       return auth.fetchCurrentUser().then(() => {
         if (!auth.isAdmin) return { path: '/dashboard' }
-      })
+      }).catch(() => ({ path: '/dashboard' }))
     }
     if (!auth.isAdmin) return { path: '/dashboard' }
   }

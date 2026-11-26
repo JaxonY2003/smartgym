@@ -3,6 +3,7 @@ package com.jaxon.smart_gym.identity.internal.security;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
@@ -14,6 +15,8 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
 import org.springframework.security.web.SecurityFilterChain;
 
+import jakarta.servlet.DispatcherType;
+
 @Configuration
 @EnableWebSecurity
 @EnableMethodSecurity
@@ -24,7 +27,8 @@ public class SecurityConfig {
             HttpSecurity http,
             RestAuthenticationEntryPoint authenticationEntryPoint,
             RestAccessDeniedHandler accessDeniedHandler,
-            JwtAuthenticationConverter jwtAuthenticationConverter) throws Exception {
+            JwtAuthenticationConverter jwtAuthenticationConverter,
+            AccountAccess accountAccess) throws Exception {
 
         http
                 /*
@@ -79,11 +83,14 @@ public class SecurityConfig {
 
                         // 管理接口必须具备 ROLE_ADMIN
                         .requestMatchers("/api/v1/admin/**")
-                        .hasRole("ADMIN")
+                        .access((authentication, context) -> new AuthorizationDecision(accountAccess.isAdmin(authentication.get())))
+
+                        .dispatcherTypeMatchers(DispatcherType.ASYNC)
+                        .permitAll()
 
                         // 其他接口必须登录
                         .anyRequest()
-                        .authenticated())
+                        .access((authentication, context) -> new AuthorizationDecision(accountAccess.isActive(authentication.get()))))
 
                 /*
                  * 开启 Bearer Token + JWT 校验。

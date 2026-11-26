@@ -98,4 +98,13 @@ async function handleLogout() {
 .spacer { flex: 1; }
 .user-chip { cursor: pointer; display: flex; gap: 6px; align-items: center; }
 .main { background: var(--el-fill-color-lighter); }
+
+/* 窄屏收紧导航和边距，为计划详情保留可读宽度。 */
+@media (max-width: 600px) {
+  .aside { width: 88px !important; }
+  .brand { padding: 0 6px; font-size: 12px; line-height: 1.5; text-align: center; }
+  .menu :deep(.el-menu-item) { padding: 0 12px !important; font-size: 12px; }
+  .main { padding: 12px; }
+  .header { padding: 0 12px; }
+}
 </style>

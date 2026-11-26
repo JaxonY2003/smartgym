@@ -133,6 +133,8 @@ Idempotency-Key: <uuid>
 | `MUSCLE_GROUP_NOT_FOUND` | 404 | 肌群不存在，刷新目录并重新选择 |
 | `EXERCISE_NOT_FOUND` | 404 | 训练动作不存在，刷新目录并重新选择 |
 | `EQUIPMENT_NOT_FOUND` | 404 | 器械不存在，刷新目录并重新选择 |
+| `EQUIPMENT_UNAVAILABLE` | 409 | 保存用户器械配置时，提交了已停用的器械；刷新目录并重新选择 |
+| `EQUIPMENT_DATA_INVALID` | 500 | 用户器械配置关联的器械目录数据缺失；提供 `traceId` 排查 |
 | `PLAN_NOT_FOUND` | 404 | 训练计划不存在或不属于当前用户，刷新计划列表 |
 | `PLAN_DAY_NOT_FOUND` | 404 | 训练日不存在，刷新训练计划 |
 | `PLAN_DAY_MISMATCH` | 409 | 所选训练日不属于指定训练计划，重新选择训练日 |
@@ -431,6 +433,58 @@ PUT /api/v1/member/nutrition-profile
 ```
 
 `type` 可取：`PAIN`、`INJURY`、`CHRONIC_DISEASE`、`PREGNANCY`、`OTHER`。高风险健康信息只用于安全判断，不能被 Agent 当作医疗诊断依据。
+
+---
+
+### 3.5 用户可使用的器械及数量
+
+```http
+GET /api/v1/member/equipment
+PUT /api/v1/member/equipment
+Authorization: Bearer <accessToken>
+Content-Type: application/json
+```
+
+当前用户由 JWT 确定，请求体不接收 `userId`。器械 ID 从 §4.3 的公共器械目录中选择，以下 ID 仅作示例。
+
+`PUT` 请求（整体替换配置）：
+
+```json
+{
+  "items": [
+    {"equipmentId": 101, "quantity": 2},
+    {"equipmentId": 102, "quantity": 1}
+  ]
+}
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---:|---|
+| `items` | array | 是 | 完整器械配置；空数组表示明确没有器械 |
+| `items[].equipmentId` | number | 是 | 正整数，必须引用存在且为 `ACTIVE` 的器械，同一 ID 不可重复 |
+| `items[].quantity` | integer | 是 | JSON 正整数（`1`～`2147483647`），不接受小数或字符串，不提供默认数量；哑铃按单只计数，一对填 `2` |
+
+`GET` 和 `PUT` 均返回 `200`，使用 §1.3 的 `ApiResponse` 包装。`data` 示例：
+
+```json
+{
+  "configured": true,
+  "items": [
+    {"equipmentId": 101, "equipmentName": "哑铃", "quantity": 2, "catalogStatus": "ACTIVE"},
+    {"equipmentId": 102, "equipmentName": "弹力带", "quantity": 1, "catalogStatus": "ACTIVE"}
+  ]
+}
+```
+
+- 首次查询、从未保存配置时：`{"configured": false, "items": []}`。
+- 提交 `{"items": []}` 后：`{"configured": true, "items": []}`，以后查询仍保留这个状态。
+- `PUT` 不会合并旧配置；要移除器械，不再提交该项，不能用数量 `0` 表示移除。
+- 已保存的器械后来被公共目录停用时，查询仍返回该项和 `catalogStatus: "INACTIVE"`，方便前端提示。再次保存时需移除停用项。
+- Agent 上下文只保留目录状态为 `ACTIVE` 的器械，传递器械 ID、名称及数量；配置状态不因过滤而丢失。
+- 数量不表示重量规格，两只哑铃不保证是相同重量的一对。当前不根据该数量自动推断训练负重。
+- 保存前校验全部器械，在同一事务中整体替换；同一用户的并发替换依次执行。
+
+错误：缺少列表/数量、数量为 `0` 或负数、重复器械 ID 返回 `422 VALIDATION_ERROR`；数量为小数、字符串、其他 JSON 类型或超出整数范围时返回 `400 MALFORMED_REQUEST`；不存在的器械返回 `404 EQUIPMENT_NOT_FOUND`；停用器械返回 `409 EQUIPMENT_UNAVAILABLE`。保存失败时原配置保留。
 
 ---
 
@@ -993,10 +1047,12 @@ POST /api/v1/agent/conversations
 ### 8.2 查询会话和消息
 
 ```http
-GET /api/v1/agent/conversations?page=1&pageSize=20
+GET /api/v1/agent/conversations?status=ACTIVE&page=1&pageSize=20
 GET /api/v1/agent/conversations/{conversationId}
 GET /api/v1/agent/conversations/{conversationId}/messages?page=1&pageSize=50
 ```
+
+`status` 支持 `ACTIVE`（默认）和 `ARCHIVED`。会话列表返回通用分页结构，`items` 为会话对象，包含 `id`、`title`、`status`、`lastMessageAt`、`createdAt`、`updatedAt`。已归档会话可以查询会话详情、消息历史和 Run 详情。已删除会话不会进入列表，其详情、消息和 Run 详情返回 `404 RESOURCE_NOT_FOUND`。
 
 ### 8.3 发送消息并获取 SSE 流
 
@@ -1041,6 +1097,19 @@ data: {"runId":"run_01J9ABCDEF","node":"load_profile","message":"正在读取健
 
 `node` 示例：`intent_detection`、`load_profile`、`retrieve_knowledge`、`generate_plan`、`validate`、`waiting_confirmation`、`completed`。
 
+#### `run_reused`
+
+```json
+{
+  "runId": "run_01J9ABCDEF",
+  "status": "RUNNING"
+}
+```
+
+同一会话内，以相同 `clientMessageId` 提交相同正文和 context 时，复用原 Run 并发送此事件，随后关闭本次 SSE。此事件只表示本次 POST 已处理，不表示原 Run 已完成；前端使用 `GET /api/v1/agent/runs/{runId}` 恢复原状态和历史结果。服务端不再次调度 Agent。
+
+相同 ID 携带不同正文、日期或时区时返回 `409 / AGENT_MESSAGE_ID_REUSED`；历史消息没有请求指纹时返回 `409 / AGENT_MESSAGE_LEGACY_REPLAY_UNSUPPORTED`；消息与 Run 关联异常时返回 `409 / AGENT_MESSAGE_STATE_INVALID`。原 Run 已失败时仍复用原失败记录，用户主动重试生成须使用新的 ID。
+
 #### `tool_call`
 
 ```json
@@ -1058,20 +1127,25 @@ data: {"runId":"run_01J9ABCDEF","node":"load_profile","message":"正在读取健
 
 #### `source`
 
+命中公共知识库的问答在回复保存后、`done` 之前发送此事件。未命中或检索不可用时，普通问答继续，且不发送 `source`。引用列表取自服务端检索，按文档去重。
+
 ```json
 {
   "runId": "run_01J9ABCDEF",
   "sources": [
     {
       "documentId": 80001,
-      "title": "训练日前后碳水安排",
-      "version": "v2",
-      "sourceUrl": null,
+      "title": "训练前饮食与用餐时间",
+      "version": "v1",
+      "sourceUrl": "https://www.mayoclinic.org/healthy-lifestyle/fitness/in-depth/exercise/art-20045506",
+      "publishedAt": "2023-12-21",
       "relevance": 0.89
     }
   ]
 }
 ```
+
+`version` 是本地知识文档版本。`publishedAt` 为可空的来源日期。`relevance` 是 MySQL 检索排序分数，不是置信度百分比。
 
 #### `plan_preview`
 
@@ -1083,12 +1157,21 @@ data: {"runId":"run_01J9ABCDEF","node":"load_profile","message":"正在读取健
   "draft": {
     "workoutPlan": {},
     "mealPlan": {},
+    "workoutMealLink": {
+      "date": "2026-10-31",
+      "dayType": "TRAINING_DAY",
+      "estimatedMinutes": 45
+    },
     "warnings": ["花生拌菜可能含有花生，已排除"],
     "assumptions": ["鸡腿重量按去骨可食用部分估算"]
   },
   "expiresAt": "2026-10-31T10:45:00+08:00"
 }
 ```
+
+联合草稿包含整份训练计划和一天三餐。用户可以指定饮食日期。未指定时使用训练草稿的开始日。`workoutMealLink.date` 与 `mealPlan.date` 一致。`dayType` 取值为 `TRAINING_DAY`、`REST_DAY` 或 `OUTSIDE_PLAN`，分别表示当天有训练安排、计划周期内的休息日或日期超出本次训练计划。训练日若设置了预计时长，`estimatedMinutes` 返回分钟数，其余情况返回 `null`。
+
+明确要求按已有训练计划选餐时，`MEAL_PLAN` 也可返回 `workoutMealLink`。此时训练安排来自本人已激活的计划，确认只保存饮食计划。
 
 #### `token`
 
@@ -1149,15 +1232,20 @@ GET /api/v1/agent/runs/{runId}
   ],
   "draftType": "WORKOUT_AND_MEAL_PLAN",
   "draft": {},
+  "sources": [],
   "createdAt": "2026-10-31T10:30:00+08:00"
 }
 ```
+
+会话刷新时，可通过 `sources` 恢复该轮已保存的知识引用。该字段与 `source` 事件使用相同结构，无引用时返回空数组。
 
 ### 8.5 确认或拒绝 Agent 草稿
 
 ```http
 POST /api/v1/agent/runs/{runId}/confirm
 ```
+
+联合草稿使用一次确认，把两个计划一起保存为 `DRAFT`。任一项复核或保存失败时整笔事务回滚。拒绝和过期返回空 `createdResources`。客户端重试同一决定时复用 `Idempotency-Key`，已确认的 Run 在换键重试时也返回原资源 ID。
 
 请求：
 
@@ -1220,119 +1308,92 @@ POST /api/v1/agent/conversations/{conversationId}/feedback
 
 `rating` 范围为 `1～5`，同一用户对同一消息只能提交一次，可使用幂等键更新反馈。
 
+### 8.7 重命名、归档、恢复和删除会话
+
+| 方法与路径 | 请求体 | 成功结果 |
+| --- | --- | --- |
+| `PATCH /api/v1/agent/conversations/{conversationId}/title` | `{"title":"下肢训练讨论"}` | `200`，`data` 为更新后的会话对象 |
+| `PATCH /api/v1/agent/conversations/{conversationId}/status` | `{"status":"ARCHIVED"}` 归档，`{"status":"ACTIVE"}` 恢复 | `200`，`data` 为更新后的会话对象 |
+| `DELETE /api/v1/agent/conversations/{conversationId}` | 无 | `204`，无响应体 |
+
+- 操作仅限会话所属会员。未找到目标或目标属于其他会员时返回 `404 RESOURCE_NOT_FOUND`。
+- 会话有运行中的 Run 时，归档和删除返回 `409 AGENT_CONVERSATION_BUSY`，可在回复结束后重试。
+- 当前和已归档的会话均可重命名。标题去除首尾空白后不能为空，最长 255 个字符。已删除的会话重命名返回 `404 RESOURCE_NOT_FOUND`。
+- 归档后可查看会话历史。发送消息要求会话处于 `ACTIVE`，确认或拒绝归档会话的草稿返回 `409 AGENT_CONVERSATION_ARCHIVED`。恢复后，草稿仍按原有效期处理。
+- 删除采用逻辑删除，会员端不能恢复。已保存的训练计划、饮食计划、饮食记录和训练偏好会保留。所属会员重复删除同一会话返回 `204`。
+
 ---
 
 ## 9. 知识库接口（管理员）
 
-### 9.1 文档管理
+### 9.1 公开资料管理
+
+| 方法与 URL | 请求 | `data` |
+| --- | --- | --- |
+| `GET /api/v1/admin/knowledge/sources` | 无 | 公开来源列表 |
+| `POST /api/v1/admin/knowledge/sources` | `{"sourceName":"训练指导","sourceUrl":"https://example.com/training"}` | `201`，如 `{"id":9,"sourceName":"训练指导","sourceUrl":"https://example.com/training"}` |
+| `GET /api/v1/admin/knowledge/documents` | 可选 `documentType`、`status`、`page`、`pageSize` | 文档分页 |
+| `GET /api/v1/admin/knowledge/documents/{id}` | 文档 ID | `{ document, content }`，`content` 是库内保存的摘要 |
+| `PATCH /api/v1/admin/knowledge/documents/{id}/status` | `{"status":"ARCHIVED","reason":"待复核"}` | 更新后的文档 |
+
+`sourceName` 和 `sourceUrl` 必填，最大长度分别为 128 和 1024 字符。来源链接须为不含账号信息的完整 HTTP 或 HTTPS URL。不合法的输入返回 `422 VALIDATION_ERROR`。去除首尾空白后链接与已有公开来源完全相同时，返回 `409 KNOWLEDGE_SOURCE_DUPLICATE`。创建成功的来源可在新增知识文档时选用。
+
+文档字段为 `id`、`title`、`documentType`、`sourceName`、`sourceUrl`、`version`、`status`、`publishedAt`、`chunkCount`。`chunkCount` 统计已索引的片段。状态更新支持 `PUBLISHED` 和 `ARCHIVED`。发布要求有来源链接及已索引片段，否则返回 `409 KNOWLEDGE_NOT_READY`。归档后该文档退出 Agent 检索。新增文档和重建索引属于后续功能。
+
+### 9.2 Agent 检索测试
 
 ```http
-GET /api/v1/admin/knowledge/documents?page=1&pageSize=20&documentType=NUTRITION
-POST /api/v1/admin/knowledge/documents
-GET /api/v1/admin/knowledge/documents/{documentId}
-PATCH /api/v1/admin/knowledge/documents/{documentId}
-DELETE /api/v1/admin/knowledge/documents/{documentId}
-POST /api/v1/admin/knowledge/documents/{documentId}/reindex
+GET /api/v1/admin/knowledge/search?q=训练前应该吃什么
 ```
 
-创建请求：
-
-```json
-{
-  "title": "训练日前后碳水安排",
-  "documentType": "NUTRITION",
-  "content": "训练日前后应根据训练强度和个人目标安排碳水摄入……",
-  "sourceName": "系统营养知识库",
-  "sourceUrl": null,
-  "version": "v2",
-  "publishedAt": "2026-10-01"
-}
-```
-
-响应：
-
-```json
-{
-  "id": 80001,
-  "title": "训练日前后碳水安排",
-  "documentType": "NUTRITION",
-  "version": "v2",
-  "status": "INDEXING",
-  "chunkCount": 0,
-  "createdAt": "2026-10-31T10:30:00+08:00"
-}
-```
-
-### 9.2 知识检索测试
-
-```http
-GET /api/v1/admin/knowledge/search?q=训练前应该吃什么&documentType=NUTRITION&topK=5
-```
-
-该接口只用于管理员调试和 RAG 质量检查，不直接替代 Agent 的检索工具。
+`q` 必填，最多 500 字符。接口用 Agent 相同的主题匹配和 MySQL 全文检索，返回最多 3 条 `{ source, excerpt }`。`source` 含 `documentId`、`title`、`version`、`sourceUrl`、`publishedAt`、`relevance`。结果为空时 `data` 为 `[]`。查询直接读取库内摘要。
 
 ---
 
 ## 10. 管理端接口
 
+`/api/v1/admin/**` 需要有效 Bearer Token。JWT 与数据库均须拥有 `ADMIN` 角色，数据库账号须为 `ACTIVE`。未认证返回 `401`，无管理权限返回 `403`。分页参数默认 `page=1&pageSize=20`，`page` 从 1 开始，`pageSize` 为 1 至 100，列表 `data` 遵循通用分页格式。状态请求中的 `reason` 必填，最多 240 字符。实际发生的更新与审计记录在同一事务提交。
+
 ### 10.1 用户管理
 
-```http
-GET /api/v1/admin/users?keyword=张三&role=MEMBER&status=ACTIVE&page=1&pageSize=20
-GET /api/v1/admin/users/{userId}
-PATCH /api/v1/admin/users/{userId}/status
-PATCH /api/v1/admin/users/{userId}/roles
-```
+| 方法与 URL | 请求 | `data` |
+| --- | --- | --- |
+| `GET /api/v1/admin/users` | 可选 `keyword`（账号或昵称）、`role`、`status` 和分页参数 | 用户分页 |
+| `GET /api/v1/admin/users/{id}` | 用户 ID | 用户 |
+| `PATCH /api/v1/admin/users/{id}/status` | `{"status":"DISABLED","reason":"管理员复核"}` | 更新后的用户 |
+| `PATCH /api/v1/admin/users/{id}/roles` | `{"roles":["MEMBER","TRAINER"]}`，全量替换角色 | 更新后的用户 |
 
-状态更新请求：
+用户字段为 `id`、`account`、`displayName`、`status`、`roles`、`lastLoginAt`、`createdAt`。状态支持 `ACTIVE`、`DISABLED`，角色支持 `MEMBER`、`TRAINER`、`ADMIN`，至少保留一个角色。本人禁用或撤销本人的 `ADMIN` 返回 `409 ADMIN_SELF_CHANGE`。禁用账号会撤销其刷新令牌，并阻止该账号使用现有访问令牌访问受保护接口。撤销 `ADMIN` 即时阻止现有访问令牌调用管理接口。授予 `ADMIN` 后刷新令牌或重新登录以取得新角色。
 
-```json
-{
-  "status": "DISABLED",
-  "reason": "管理员操作"
-}
-```
+### 10.2 公共目录
 
-角色更新请求：
+| 方法与 URL | 请求 | `data` |
+| --- | --- | --- |
+| `GET /api/v1/admin/catalog/{catalog}` | 可选 `keyword`（名称）、`status` 和分页参数 | 目录条目分页 |
+| `PATCH /api/v1/admin/catalog/{catalog}/{id}/status` | `{"status":"INACTIVE","reason":"目录复核"}` | 更新后的目录条目 |
 
-```json
-{
-  "roles": ["MEMBER"]
-}
-```
+条目字段为 `id`、`name`、`detail`、`status`。四类目录均支持 `ACTIVE` 和 `INACTIVE`，器械还支持 `MAINTENANCE`。
 
-### 10.2 Agent 审计日志
+| `catalog` | `detail` |
+| --- | --- |
+| `EXERCISES` | 动作难度 |
+| `MUSCLES` | 肌群编码 |
+| `EQUIPMENT` | 器械类别 |
+| `FOODS` | 食物来源 |
 
-```http
-GET /api/v1/admin/agent/runs?userId=10001&status=FAILED&from=2026-10-01&to=2026-10-31&page=1&pageSize=20
-GET /api/v1/admin/agent/runs/{runId}
-GET /api/v1/admin/agent/tool-calls?toolName=validateTrainingPlan&page=1&pageSize=20
-```
+### 10.3 Agent 运行日志
 
-敏感字段默认脱敏，管理员只有在具备审计权限时才能查看受限内容。
+| 方法与 URL | 可选筛选 | `data` |
+| --- | --- | --- |
+| `GET /api/v1/admin/agent/runs` | `userId`、`status`、`from`、`to` 和分页参数 | 运行记录分页 |
+| `GET /api/v1/admin/agent/runs/{runId}` | 无 | `{ run, steps, toolCalls, promptVersion }` |
+| `GET /api/v1/admin/agent/tool-calls` | `runId`、`toolName` 和分页参数 | 工具调用分页 |
 
-### 10.3 Prompt 版本管理
+`promptVersion` 的结构为 `{ "name": "intent-classifier", "version": "v1" }`，记录该 Run 实际选择的意图分类系统提示词版本。旧 Run 或尚未进入分类的 Run 可返回 `null`。
 
-```http
-GET /api/v1/admin/prompts?promptName=workout-plan
-POST /api/v1/admin/prompts
-PATCH /api/v1/admin/prompts/{promptId}
-POST /api/v1/admin/prompts/{promptId}/enable
-```
+`from` 和 `to` 为 `YYYY-MM-DD` 格式的 UTC 自然日，包含所填日期。`run` 含 `runId`、`userId`、`intent`、`status`、`draftType`、`confirmationStatus`、`modelName`、`inputTokens`、`outputTokens`、`durationMs`、`errorCode`、`createdAt`、`completedAt`。步骤记录含 `stepNo`、`node`、`status`、`durationMs`、`startedAt`。工具调用含 `runId`、`toolCallId`、`toolName`、`status`、`durationMs`、`createdAt`。响应仅返回这些运行字段。
 
-创建请求：
-
-```json
-{
-  "promptName": "workout-plan",
-  "version": "v3",
-  "content": "你是一名安全的健身计划助手……",
-  "modelName": "deepseek-chat",
-  "temperature": 0.2
-}
-```
-
-同一个 `promptName` 同时只能有一个启用版本。
+意图分类提示词随应用发布。发布新版本时新增模板资源和 Flyway 迁移，在同一事务中停用旧版本并启用新版本。已登记版本的模板和校验值保留，以便历史 Run 仍能关联到原来的版本。
 
 ---
 
@@ -1364,6 +1425,9 @@ GET /swagger-ui/index.html
 
 - 客户端保存最近一次 `runId` 和事件顺序。
 - 网络中断后，优先调用 `GET /agent/runs/{runId}` 查询最终状态。
+- 尚未取得 `runId` 时，当前发送过程最多重传一次 POST，必须复用首次请求的 `clientMessageId`、正文和完整 context；不得在重传时重新计算日期或生成 ID。HTTP 业务错误和主动取消不自动重传。
+- 收到 `run_reused` 后按原 `runId` 执行 GET 恢复；已取得 Run ID 后的断线也只查询原任务。
+- 历史消息中，用户消息的 `runId` 可用于恢复尚未保存助手回复的 RUNNING/FAILED 任务。页面刷新不会自动提交一条新消息。
 - 对于已经收到 `done` 的运行，不重复提交确认。
 - `token` 事件只用于展示文本，业务数据以 `plan_preview` 和确认接口响应为准。
 

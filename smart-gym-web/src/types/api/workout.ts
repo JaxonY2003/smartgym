@@ -95,6 +95,8 @@ export interface WorkoutSession {
   painBodyPart: string | null
   painLevel: number | null
   note: string | null
+  /** 服务端返回的反馈按创建时间和 ID 倒序排列。 */
+  feedback?: { id: number; shouldAdjustNextPlan: boolean }[]
   /** 汇总字段（创建响应示例） */
   durationMinutes?: number
   totalVolumeKg?: number

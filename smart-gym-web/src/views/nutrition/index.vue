@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
+import { useRoute } from 'vue-router'
 import * as nutritionApi from '@/api/nutrition'
 import MealPlanPanel from './MealPlanPanel.vue'
 import {
@@ -356,7 +357,11 @@ async function saveTarget() {
 
 /* ==================== 页面骨架 ==================== */
 
-const activeTab = ref('today')
+const route = useRoute()
+const activeTab = ref(route.query.tab === 'meal-plan' ? 'meal-plan' : 'today')
+watch(() => route.query.tab, (tab) => {
+  if (tab === 'meal-plan') activeTab.value = 'meal-plan'
+})
 
 const loadedTabs = new Set<string>(['today'])
 

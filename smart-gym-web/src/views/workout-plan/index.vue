@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormRules } from 'element-plus'
 import { Delete, Plus } from '@element-plus/icons-vue'
@@ -104,6 +105,23 @@ function openDetail(plan: WorkoutPlan) {
   currentPlan.value = plan
   drawerVisible.value = true
 }
+
+// 确认接口返回计划 ID 时直接打开详情，不依赖它是否在列表第一页。
+const route = useRoute()
+let detailRequestVersion = 0
+watch(() => route.query.planId, async (value) => {
+  const version = ++detailRequestVersion
+  if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return
+  const planId = Number(value)
+  if (!Number.isSafeInteger(planId)) return
+  try {
+    const plan = await workoutApi.getWorkoutPlan(planId)
+    if (version === detailRequestVersion) openDetail(plan)
+  } catch {
+    if (version === detailRequestVersion) ElMessage.warning('计划详情暂时无法加载，请在列表中重试')
+  }
+}, { immediate: true })
+onBeforeUnmount(() => { detailRequestVersion++ })
 
 /* ==================== 新建向导 ==================== */
 

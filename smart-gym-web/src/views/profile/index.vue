@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import { Delete, Plus } from '@element-plus/icons-vue'
 import * as memberApi from '@/api/member'
+import TrainingPreferences from './TrainingPreferences.vue'
 import {
   ALLERGEN_LABELS,
   BODY_PART_LABELS,
@@ -329,13 +331,26 @@ function splitByDelimiter(text: string): string[] {
 
 /* ==================== 页面骨架 ==================== */
 
-const activeTab = ref('basic')
+const route = useRoute()
+const router = useRouter()
+const preferencesTab = 'training-preferences'
+const activeTab = ref(route.query.tab === preferencesTab ? preferencesTab : 'basic')
+
+watch(() => route.query.tab, (tab) => {
+  if (tab === preferencesTab) activeTab.value = preferencesTab
+  else if (activeTab.value === preferencesTab) activeTab.value = 'basic'
+})
 
 /** 首次切换到某 tab 时才加载其数据 */
 const loadedTabs = new Set<string>(['basic'])
 
 function handleTabChange(name: string | number) {
   const key = String(name)
+  if (key === preferencesTab && route.query.tab !== preferencesTab) {
+    void router.replace({ query: { ...route.query, tab: preferencesTab } })
+  } else if (key !== preferencesTab && route.query.tab === preferencesTab) {
+    void router.replace({ query: { ...route.query, tab: undefined } })
+  }
   if (loadedTabs.has(key)) return
   loadedTabs.add(key)
   if (key === 'metrics') loadMetrics()
@@ -740,6 +755,9 @@ onMounted(() => {
             </div>
           </el-form>
         </el-card>
+      </el-tab-pane>
+      <el-tab-pane label="训练偏好" :name="preferencesTab" lazy>
+        <TrainingPreferences :active="activeTab === preferencesTab" />
       </el-tab-pane>
     </el-tabs>
 

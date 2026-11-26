@@ -13,6 +13,7 @@ import java.util.Objects;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -119,9 +120,20 @@ public class HealthProfileService {
 
     @Transactional
     public MemberProfileView saveProfile(Long userId, MemberProfileCommand command) {
+
+        Objects.requireNonNull(command, "档案参数不能为空");
+
+        /*
+         * 必须放在第一次查询 member_profile 之前。
+         *
+         * 与 Agent 确认、器械修改竞争同一个用户行锁。
+         */
+        lockOwnerForProfileChange(userId);
+
         MemberProfile profile = memberProfileMapper.selectOne(
                 new LambdaQueryWrapper<MemberProfile>()
                         .eq(MemberProfile::getUserId, userId));
+
         if (profile == null) {
             profile = new MemberProfile();
             profile.setUserId(userId);
@@ -209,9 +221,20 @@ public class HealthProfileService {
             Long userId,
             List<HealthConstraintCommand> commands,
             String medicalNotice) {
+
+        /*
+         * 不论当前有没有健康限制记录，
+         * 都先锁住稳定存在的用户行。
+         */
+        lockOwnerForProfileChange(userId);
+
         MemberProfile profile = memberProfileMapper.selectOne(
                 new LambdaQueryWrapper<MemberProfile>()
                         .eq(MemberProfile::getUserId, userId));
+
+        /*
+         * medicalNotice 和健康限制在同一个事务中更新。
+         */
         if (profile == null) {
             profile = new MemberProfile();
             profile.setUserId(userId);
@@ -222,6 +245,9 @@ public class HealthProfileService {
             memberProfileMapper.updateById(profile);
         }
 
+        /*
+         * 先将当前生效的旧限制置为不生效。
+         */
         healthConstraintMapper.update(
                 null,
                 new LambdaUpdateWrapper<HealthConstraint>()
@@ -229,7 +255,14 @@ public class HealthProfileService {
                         .eq(HealthConstraint::getActive, true)
                         .set(HealthConstraint::getActive, false));
 
+        /*
+         * 再保存本次提交的新限制。
+         *
+         * 延续现有语义：
+         * commands 为 null 或空列表时，表示清空当前限制。
+         */
         List<HealthConstraint> saved = new ArrayList<>();
+        
         for (HealthConstraintCommand command : safeList(commands)) {
             HealthConstraint constraint = new HealthConstraint();
             constraint.setUserId(userId);
@@ -357,7 +390,7 @@ public class HealthProfileService {
                 throw new BusinessException(
                         "ALLERGEN_NOT_FOUND",
                         "过敏原不存在: " + code,
-                        HttpStatus.UNPROCESSABLE_ENTITY);
+                        HttpStatus.UNPROCESSABLE_CONTENT);
             }
             FoodAllergy allergy = new FoodAllergy();
             allergy.setUserId(userId);
@@ -421,5 +454,45 @@ public class HealthProfileService {
 
     private OffsetDateTime toUtcOffset(java.time.LocalDateTime value) {
         return value == null ? null : value.atOffset(ZoneOffset.UTC);
+    }
+
+    /**
+     * 在当前写事务中锁定用户。
+     *
+     * 档案及健康限制写入必须先调用这里，
+     * 再读取或修改用户相关业务数据。
+     */
+    private void lockOwnerForProfileChange(Long userId) {
+        if (userId == null || userId <= 0) {
+            throw invalidUser();
+        }
+        /*
+         * 防止后续维护时，在没有事务的情况下使用这个方法。
+         *
+         * FOR UPDATE 必须与后续业务操作处于同一个事务，
+         * 才能保护整个“读取 → 修改 → 提交”过程。
+         */
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException(
+                    "修改用户档案或健康限制必须在事务中执行");
+        }
+
+        if (TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
+            throw new IllegalStateException(
+                    "不能在只读事务中修改用户档案或健康限制");
+        }
+
+        Long lockedUserId = memberProfileMapper.lockOwnerForProfileChange(userId);
+
+        if (lockedUserId == null) {
+            throw invalidUser();
+        }
+    }
+
+    private BusinessException invalidUser() {
+        return new BusinessException(
+                "AUTH_TOKEN_INVALID",
+                "登录状态无效，请重新登录",
+                HttpStatus.UNAUTHORIZED);
     }
 }

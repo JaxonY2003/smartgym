@@ -32,9 +32,10 @@ export async function getExercises(query: ExerciseQuery): Promise<PageData<Exerc
 }
 
 /** 动作详情（4.1） */
-export async function getExercise(id: number): Promise<Exercise> {
+export async function getExercise(id: number, signal?: AbortSignal): Promise<Exercise> {
   const { data: body } = await request.get<ApiEnvelope<Exercise>>(`/exercises/${id}`, {
     silent: true,
+    signal,
   })
   return body.data
 }

@@ -15,6 +15,7 @@ import lombok.Setter;
 public class MealRecord extends BaseEntity {
 
     private Long userId;
+    private String confirmedRunId;
     private LocalDateTime eatenAt;
     private String mealType;
     private String inputSource;

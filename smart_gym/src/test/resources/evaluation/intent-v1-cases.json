@@ -1,0 +1,421 @@
+[
+  {
+    "id": "avoid-recurring",
+    "message": "以后排腿部训练时，都把保加利亚分腿蹲去掉",
+    "expected": {
+      "intent": "AVOID_EXERCISE",
+      "needsClarification": false,
+      "qaContextRequirement": null,
+      "exerciseName": "保加利亚分腿蹲"
+    }
+  },
+  {
+    "id": "avoid-cross-session",
+    "message": "今后的训练别再出现站姿提踵了，换个会话也照旧。",
+    "expected": {
+      "intent": "AVOID_EXERCISE",
+      "needsClarification": false,
+      "qaContextRequirement": null,
+      "exerciseName": "站姿提踵"
+    }
+  },
+  {
+    "id": "avoid-resolved-reference",
+    "message": "以后都不要再安排刚才说的那个动作。",
+    "expected": {
+      "intent": "AVOID_EXERCISE",
+      "needsClarification": false,
+      "qaContextRequirement": null,
+      "exerciseName": "壶铃摆动"
+    },
+    "history": [
+      {
+        "role": "USER",
+        "content": "这次做了壶铃摆动。"
+      },
+      {
+        "role": "ASSISTANT",
+        "content": "我们刚才聊的是壶铃摆动。"
+      }
+    ]
+  },
+  {
+    "id": "workout-today-only",
+    "message": "把今天计划里的保加利亚分腿蹲换成别的",
+    "expected": {
+      "intent": "WORKOUT_PLAN",
+      "needsClarification": false,
+      "qaContextRequirement": null,
+      "exerciseName": null
+    }
+  },
+  {
+    "id": "workout-current-only",
+    "message": "给我排这周两次上肢训练，这次先跳过双杠臂屈伸。",
+    "expected": {
+      "intent": "WORKOUT_PLAN",
+      "needsClarification": false,
+      "qaContextRequirement": null,
+      "exerciseName": null
+    }
+  },
+  {
+    "id": "workout-no-save",
+    "message": "先别存，给我列一个两周的跑步训练表。",
+    "expected": {
+      "intent": "WORKOUT_PLAN",
+      "needsClarification": false,
+      "qaContextRequirement": null,
+      "exerciseName": null
+    }
+  },
+  {
+    "id": "workout-missing-params",
+    "message": "请给我做一份新的力量训练安排。",
+    "expected": {
+      "intent": "WORKOUT_PLAN",
+      "needsClarification": false,
+      "qaContextRequirement": null,
+      "exerciseName": null
+    }
+  },
+  {
+    "id": "workout-carryover",
+    "message": "周一和周四，下班后各半小时。",
+    "expected": {
+      "intent": "WORKOUT_PLAN",
+      "needsClarification": false,
+      "qaContextRequirement": null,
+      "exerciseName": null
+    },
+    "history": [
+      {
+        "role": "USER",
+        "content": "我想做一份居家训练计划。"
+      },
+      {
+        "role": "ASSISTANT",
+        "content": "每周哪几天可练？每次多长时间？"
+      }
+    ]
+  },
+  {
+    "id": "meal-future",
+    "message": "给我定个后天的三餐菜单，午饭方便带去公司。",
+    "expected": {
+      "intent": "MEAL_PLAN",
+      "needsClarification": false,
+      "qaContextRequirement": null,
+      "exerciseName": null
+    }
+  },
+  {
+    "id": "meal-uses-existing-workout",
+    "message": "明天的训练表不用动，请按训练的时间给我排三餐。",
+    "expected": {
+      "intent": "MEAL_PLAN",
+      "needsClarification": false,
+      "qaContextRequirement": null,
+      "exerciseName": null
+    }
+  },
+  {
+    "id": "meal-edit",
+    "message": "麻烦把原食谱里的晚餐改成素食。",
+    "expected": {
+      "intent": "MEAL_PLAN",
+      "needsClarification": false,
+      "qaContextRequirement": null,
+      "exerciseName": null
+    }
+  },
+  {
+    "id": "joint-new",
+    "message": "把下周每天的练习安排出来，再配上每日三餐。",
+    "expected": {
+      "intent": "WORKOUT_AND_MEAL_PLAN",
+      "needsClarification": false,
+      "qaContextRequirement": null,
+      "exerciseName": null
+    }
+  },
+  {
+    "id": "joint-edit",
+    "message": "我的训练安排改为隔天练，饮食计划也改成以家常菜为主。",
+    "expected": {
+      "intent": "WORKOUT_AND_MEAL_PLAN",
+      "needsClarification": false,
+      "qaContextRequirement": null,
+      "exerciseName": null
+    }
+  },
+  {
+    "id": "joint-carryover",
+    "message": "周二周五能练，午餐可以带饭。",
+    "expected": {
+      "intent": "WORKOUT_AND_MEAL_PLAN",
+      "needsClarification": false,
+      "qaContextRequirement": null,
+      "exerciseName": null
+    },
+    "history": [
+      {
+        "role": "USER",
+        "content": "请一起做下周的训练安排和三餐菜单。"
+      },
+      {
+        "role": "ASSISTANT",
+        "content": "你哪几天有空训练？午餐能带饭吗？"
+      }
+    ]
+  },
+  {
+    "id": "record-explicit",
+    "message": "把刚吃完的下午茶记上：一根香蕉和一杯无糖豆浆。",
+    "expected": {
+      "intent": "MEAL_RECORD",
+      "needsClarification": false,
+      "qaContextRequirement": null,
+      "exerciseName": null
+    }
+  },
+  {
+    "id": "record-past-not-plan",
+    "message": "前天夜宵我吃了半份面，请补进饮食记录。",
+    "expected": {
+      "intent": "MEAL_RECORD",
+      "needsClarification": false,
+      "qaContextRequirement": null,
+      "exerciseName": null
+    }
+  },
+  {
+    "id": "record-carryover",
+    "message": "一小碗，大概一百五十克。",
+    "expected": {
+      "intent": "MEAL_RECORD",
+      "needsClarification": false,
+      "qaContextRequirement": null,
+      "exerciseName": null
+    },
+    "history": [
+      {
+        "role": "USER",
+        "content": "帮我记刚吃的米饭。"
+      },
+      {
+        "role": "ASSISTANT",
+        "content": "这份米饭大约多少克？"
+      }
+    ]
+  },
+  {
+    "id": "qa-exercise",
+    "message": "保加利亚分腿蹲主要练哪里？",
+    "expected": {
+      "intent": "FITNESS_QA",
+      "needsClarification": false,
+      "qaContextRequirement": "NONE",
+      "exerciseName": null
+    }
+  },
+  {
+    "id": "qa-dislike-is-not-a-request",
+    "message": "我不喜欢波比跳，它主要锻炼什么？",
+    "expected": {
+      "intent": "FITNESS_QA",
+      "needsClarification": false,
+      "qaContextRequirement": "NONE",
+      "exerciseName": null
+    }
+  },
+  {
+    "id": "qa-health-statement-is-not-preference",
+    "message": "做台阶踏步觉得膝盖不太舒服，这时候可以先停一下吗？",
+    "expected": {
+      "intent": "FITNESS_QA",
+      "needsClarification": false,
+      "qaContextRequirement": "NONE",
+      "exerciseName": null
+    }
+  },
+  {
+    "id": "qa-personal-from-message",
+    "message": "我是刚开始接触力量训练的新手，家里只有一对哑铃，有哪些常见的入门动作？",
+    "expected": {
+      "intent": "FITNESS_QA",
+      "needsClarification": false,
+      "qaContextRequirement": "NONE",
+      "exerciseName": null
+    }
+  },
+  {
+    "id": "qa-current-overrides-history",
+    "message": "对了，肌肉酸痛和训练有效是一码事吗？",
+    "expected": {
+      "intent": "FITNESS_QA",
+      "needsClarification": false,
+      "qaContextRequirement": "NONE",
+      "exerciseName": null
+    },
+    "history": [
+      {
+        "role": "USER",
+        "content": "帮我订下周的训练安排。"
+      },
+      {
+        "role": "ASSISTANT",
+        "content": "下周准备练几次？"
+      }
+    ]
+  },
+  {
+    "id": "qa-saved-profile",
+    "message": "按我账户里保存的器械清单，给我几个适合练背的动作。",
+    "expected": {
+      "intent": "FITNESS_QA",
+      "needsClarification": false,
+      "qaContextRequirement": "USER_DATA",
+      "exerciseName": null
+    }
+  },
+  {
+    "id": "qa-saved-training",
+    "message": "查一下我上周完成了多少次训练",
+    "expected": {
+      "intent": "FITNESS_QA",
+      "needsClarification": false,
+      "qaContextRequirement": "RECENT_WORKOUTS",
+      "exerciseName": null
+    }
+  },
+  {
+    "id": "qa-saved-both",
+    "message": "看一下我存的训练目标，再结合最近做完的训练，说说频率合适吗。",
+    "expected": {
+      "intent": "FITNESS_QA",
+      "needsClarification": false,
+      "qaContextRequirement": "USER_DATA_AND_RECENT_WORKOUTS",
+      "exerciseName": null
+    }
+  },
+  {
+    "id": "clarify-avoid-unresolved",
+    "message": "以后别安排刚才那个动作",
+    "expected": {
+      "intent": null,
+      "needsClarification": true,
+      "qaContextRequirement": null,
+      "exerciseName": null,
+      "questionTermGroups": [
+        [
+          "哪个动作",
+          "什么动作",
+          "哪一个",
+          "指的是",
+          "动作名称",
+          "哪项动作"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "clarify-avoid-two",
+    "message": "请一直避开双杠臂屈伸和壶铃摆动。",
+    "expected": {
+      "intent": null,
+      "needsClarification": true,
+      "qaContextRequirement": null,
+      "exerciseName": null,
+      "questionTermGroups": [
+        [
+          "哪个动作",
+          "哪一个",
+          "先处理",
+          "优先",
+          "先避开",
+          "先从",
+          "选一个",
+          "先排除",
+          "先不安排"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "clarify-meal-ambiguous",
+    "message": "早餐喝了一杯拿铁，配了一小块面包。",
+    "expected": {
+      "intent": null,
+      "needsClarification": true,
+      "qaContextRequirement": null,
+      "exerciseName": null,
+      "questionTermGroups": [
+        [
+          "记录",
+          "记下",
+          "登记"
+        ],
+        [
+          "分析",
+          "评价",
+          "估算",
+          "热量",
+          "营养"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "clarify-order",
+    "message": "先记今天的午餐，再帮我安排下周三天的训练。",
+    "expected": {
+      "intent": null,
+      "needsClarification": true,
+      "qaContextRequirement": null,
+      "exerciseName": null,
+      "questionTermGroups": [
+        [
+          "先记",
+          "先做",
+          "优先",
+          "先处理",
+          "先安排",
+          "先从"
+        ],
+        [
+          "记录",
+          "记下",
+          "记今天",
+          "记午餐",
+          "记饮食"
+        ],
+        [
+          "训练",
+          "练习",
+          "计划"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "clarify-no-task-history",
+    "message": "周一和周四，下班后各半小时。",
+    "expected": {
+      "intent": null,
+      "needsClarification": true,
+      "qaContextRequirement": null,
+      "exerciseName": null,
+      "questionTermGroups": [
+        [
+          "安排",
+          "计划",
+          "什么",
+          "做哪",
+          "哪项",
+          "想做"
+        ]
+      ]
+    }
+  }
+]

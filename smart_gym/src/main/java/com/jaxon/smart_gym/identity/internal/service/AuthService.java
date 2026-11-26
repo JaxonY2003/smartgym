@@ -14,6 +14,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.jaxon.smart_gym.common.exception.BusinessException;
 import com.jaxon.smart_gym.identity.internal.dto.request.LoginRequest;
 import com.jaxon.smart_gym.identity.internal.dto.request.RefreshTokenRequest;
@@ -123,7 +124,10 @@ public class AuthService {
             String userAgent,
             String clientIp) {
         String account = normalizeAccount(request.account());
-        SysUser user = findByAccount(account);
+        SysUser user = userMapper.selectOne(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getAccount, account)
+                .isNull(SysUser::getDeletedAt)
+                .last("FOR UPDATE"));
 
         if (user == null) {
             throw invalidCredentials();
@@ -146,7 +150,9 @@ public class AuthService {
         String refreshToken = refreshTokenService.issue(user.getId(), userAgent, clientIp);
 
         user.setLastLoginAt(LocalDateTime.now(clock));
-        userMapper.updateById(user);
+        userMapper.update(null, new LambdaUpdateWrapper<SysUser>()
+                .eq(SysUser::getId, user.getId())
+                .set(SysUser::getLastLoginAt, user.getLastLoginAt()));
 
         return new LoginResponse(
                 accessToken,
@@ -168,7 +174,11 @@ public class AuthService {
             throw invalidRefreshToken();
         }
 
-        SysUser user = findById(currentToken.getUserId());
+        // Match admin disable's lock order: user row before refresh token writes.
+        SysUser user = userMapper.selectOne(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getId, currentToken.getUserId())
+                .isNull(SysUser::getDeletedAt)
+                .last("FOR UPDATE"));
         if (user == null) {
             throw invalidRefreshToken();
         }
