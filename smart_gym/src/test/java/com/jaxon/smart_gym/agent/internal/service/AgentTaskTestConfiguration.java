@@ -25,6 +25,14 @@ class AgentTaskTestConfiguration {
         return org.mockito.Mockito.mock(WorkoutAdjustmentService.class);
     }
 
+    @Bean WorkoutPlanRevisionService workoutPlanRevisionService() {
+        return org.mockito.Mockito.mock(WorkoutPlanRevisionService.class);
+    }
+
+    @Bean WorkoutRevisionResolver workoutRevisionResolver() {
+        return org.mockito.Mockito.mock(WorkoutRevisionResolver.class);
+    }
+
     @Bean Clock agentTaskClock() { return Clock.systemUTC(); }
 
     @Bean(destroyMethod = "shutdownNow")

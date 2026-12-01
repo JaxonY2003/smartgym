@@ -32,9 +32,12 @@ public final class WorkoutTaskStatePolicy {
             WorkoutRequirementPatch current,
             LocalDate referenceDate) {
 
+        WorkoutTaskState loaded = context.previous();
+
         WorkoutTaskState previous = action == Action.RESTART
-                ? null
-                : context.previous();
+                || (loaded != null && loaded.revisionTask() != null)
+                        ? null
+                        : loaded;
 
         WorkoutRequirementPatch older = previous == null
                 ? WorkoutTaskState.emptyPatch()
@@ -55,11 +58,9 @@ public final class WorkoutTaskStatePolicy {
                 referenceDate);
 
         for (Field field : Field.values()) {
-            boolean currentUnresolved =
-                    current.unresolvedFields().contains(field);
+            boolean currentUnresolved = current.unresolvedFields().contains(field);
 
-            boolean currentHasValue =
-                    WorkoutTaskState.value(current, field) != null;
+            boolean currentHasValue = WorkoutTaskState.value(current, field) != null;
 
             if (currentUnresolved || currentHasValue) {
                 unresolved.remove(field);

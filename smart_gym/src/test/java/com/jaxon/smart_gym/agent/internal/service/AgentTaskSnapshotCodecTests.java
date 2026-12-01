@@ -38,6 +38,14 @@ class AgentTaskSnapshotCodecTests {
         assertEquals(original, codec.restore(codec.encode(original)));
     }
 
+    @Test
+    void revisionContextSurvivesBackgroundRecoveryAndMidnight() {
+        var original = new SendMessageRequest("周五", "revision-id",
+                new SendMessageRequest.MessageContext("2026-11-27", "Asia/Shanghai", null,
+                        new SendMessageRequest.WorkoutRevisionRef(101L, 3)));
+        assertEquals(original, codecAt("2026-11-28T12:00:00Z").restore(codec.encode(original)));
+    }
+
     @ParameterizedTest
     @NullAndEmptySource
     @ValueSource(strings = {"not-json", "null", "{}", "{\"version\":2}", "[]"})

@@ -9,6 +9,7 @@ public record AgentMessageResponse(
         Integer sequenceNo,
         String role,
         String content,
-        OffsetDateTime createdAt) {
+        OffsetDateTime createdAt,
+        AgentFeedbackResponse feedback) {
 
 }

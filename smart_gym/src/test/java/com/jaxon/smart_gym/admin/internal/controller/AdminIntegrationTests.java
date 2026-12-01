@@ -1,6 +1,6 @@
 package com.jaxon.smart_gym.admin.internal.controller;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -69,6 +69,7 @@ class AdminIntegrationTests {
     @Autowired WebApplicationContext context;
     @Autowired RefreshTokenService refreshTokens;
     @Autowired AuthService auth;
+    @Autowired WorkoutExerciseCandidateLoader candidateLoader;
     private MockMvc mvc;
 
     @BeforeEach void setUp() {
@@ -265,6 +266,175 @@ class AdminIntegrationTests {
                 .andExpect(jsonPath("$.data.chunkCount").value(1));
     }
 
+    @Test void createsReviewsAndRevokesExerciseCandidatesThroughAdminApi() throws Exception {
+        String body = fullExercise("验收完整徒手动作");
+        mvc.perform(post(ROOT + "/exercises").header("Authorization", MEMBER_TOKEN)
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isForbidden());
+        mvc.perform(post(ROOT + "/exercises").header("Authorization", ADMIN_TOKEN)
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.agentPlanEligible").value(false))
+                .andExpect(jsonPath("$.data.reviewReady").value(true))
+                .andExpect(jsonPath("$.data.reviewStatus").value("READY_FOR_REVIEW"))
+                .andExpect(jsonPath("$.data.muscles[0].muscleRole").value("PRIMARY"));
+        long id = exerciseId("验收完整徒手动作");
+        assertFalse(bodyweightCandidates().contains(id));
+        reviewExercise(id, true, 200).andExpect(jsonPath("$.data.reviewStatus").value("ELIGIBLE"));
+        assertTrue(bodyweightCandidates().contains(id));
+        mvc.perform(get(ROOT + "/catalog/EXERCISES").param("keyword", "验收完整徒手动作")
+                .header("Authorization", ADMIN_TOKEN)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].agentPlanEligible").value(true));
+        mvc.perform(get(ROOT + "/exercises/" + id)).andExpect(status().isUnauthorized());
+        mvc.perform(get(ROOT + "/exercises/" + id).header("Authorization", MEMBER_TOKEN))
+                .andExpect(status().isForbidden());
+        mvc.perform(put(ROOT + "/exercises/" + id).header("Authorization", MEMBER_TOKEN)
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isForbidden());
+        mvc.perform(put(ROOT + "/exercises/" + id + "/agent-eligibility").header("Authorization", MEMBER_TOKEN)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"eligible\":false,\"reason\":\"验收\"}"))
+                .andExpect(status().isForbidden());
+        mvc.perform(put(ROOT + "/exercises/" + id).header("Authorization", ADMIN_TOKEN)
+                .contentType(MediaType.APPLICATION_JSON).content(body.replace("验收执行说明", "更新后的执行说明")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.agentPlanEligible").value(false));
+        assertFalse(bodyweightCandidates().contains(id));
+        reviewExercise(id, true, 200);
+        reviewExercise(id, false, 200);
+        assertFalse(bodyweightCandidates().contains(id));
+        assertEquals(3, jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE resource_id=? AND action='REVIEW_EXERCISE_AGENT_ELIGIBILITY'",
+                Integer.class, Long.toString(id)));
+    }
+
+    @Test void explainsAndRejectsIncompleteExerciseReviewsWithoutChangingEligibility() throws Exception {
+        createCatalog("EXERCISES", "{\"name\":\"验收未完善动作\",\"difficulty\":\"BEGINNER\"}", 201);
+        long id = exerciseId("验收未完善动作");
+        mvc.perform(get(ROOT + "/exercises/" + id).header("Authorization", ADMIN_TOKEN)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reviewStatus").value("INCOMPLETE"))
+                .andExpect(jsonPath("$.data.reviewIssues[0].code").value("PRIMARY_MUSCLE_MISSING"));
+        reviewExercise(id, true, 422).andExpect(jsonPath("$.code").value("EXERCISE_REVIEW_NOT_READY"));
+        assertEquals(0, jdbc.queryForObject("SELECT agent_plan_eligible FROM exercise WHERE id=?", Integer.class, id));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE resource_id=? AND action='REVIEW_EXERCISE_AGENT_ELIGIBILITY'",
+                Integer.class, Long.toString(id)));
+        String body = fullExercise("验收未完善动作").replace("PRIMARY", "SECONDARY");
+        mvc.perform(put(ROOT + "/exercises/" + id).header("Authorization", ADMIN_TOKEN)
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reviewIssues[0].code").value("PRIMARY_MUSCLE_MISSING"));
+        reviewExercise(id, true, 422);
+    }
+
+    @Test void requiresPhysicalEquipmentQuantitiesAndAnExplicitContraindicationsArray() throws Exception {
+        String body = fullExercise("验收哑铃资料动作");
+        long dumbbell = jdbc.queryForObject("SELECT MIN(id) FROM equipment WHERE name='哑铃'", Long.class);
+        body = body.replace("\"equipmentId\":" + bodyweightId(), "\"equipmentId\":" + dumbbell);
+        mvc.perform(post(ROOT + "/exercises").header("Authorization", ADMIN_TOKEN)
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.reviewIssues[0].code").value("EQUIPMENT_NOT_USABLE"));
+        long id = exerciseId("验收哑铃资料动作");
+        reviewExercise(id, true, 422);
+        body = body.replace("\"requiredQuantity\":null", "\"requiredQuantity\":2");
+        mvc.perform(put(ROOT + "/exercises/" + id).header("Authorization", ADMIN_TOKEN)
+                .contentType(MediaType.APPLICATION_JSON).content(body.replace("\"contraindications\":[]", "\"contraindications\":null")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.reviewIssues[0].code").value("CONTRAINDICATION_DATA_INVALID"));
+        reviewExercise(id, true, 422);
+        mvc.perform(put(ROOT + "/exercises/" + id).header("Authorization", ADMIN_TOKEN)
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reviewReady").value(true));
+        reviewExercise(id, true, 200);
+        // 审核通过也不能绕过用户本次徒手限制。
+        assertFalse(bodyweightCandidates().contains(id));
+    }
+
+    @Test void rollsBackInvalidReferenceUpdatesAndPreservesApprovedDefinitions() throws Exception {
+        String body = fullExercise("验收回滚动作");
+        mvc.perform(post(ROOT + "/exercises").header("Authorization", ADMIN_TOKEN)
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isCreated());
+        long id = exerciseId("验收回滚动作");
+        reviewExercise(id, true, 200);
+        String invalid = body.replace("\"equipmentId\":" + bodyweightId(), "\"equipmentId\":9223372036854775807")
+                .replace("验收回滚动作", "不应保存的动作名称");
+        mvc.perform(put(ROOT + "/exercises/" + id).header("Authorization", ADMIN_TOKEN)
+                .contentType(MediaType.APPLICATION_JSON).content(invalid)).andExpect(status().is(422));
+        assertEquals("验收回滚动作", jdbc.queryForObject("SELECT name FROM exercise WHERE id=?", String.class, id));
+        assertEquals(1, jdbc.queryForObject("SELECT agent_plan_eligible FROM exercise WHERE id=?", Integer.class, id));
+        assertTrue(bodyweightCandidates().contains(id));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM audit_log WHERE resource_id=? AND action='UPDATE_EXERCISE_DEFINITION'",
+                Integer.class, Long.toString(id)));
+        mvc.perform(post(ROOT + "/exercises").header("Authorization", ADMIN_TOKEN)
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isConflict());
+        mvc.perform(get(ROOT + "/exercises/9223372036854775807").header("Authorization", ADMIN_TOKEN))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test void rejectsDuplicateAndMalformedExerciseLinks() throws Exception {
+        String body = fullExercise("验收非法动作资料");
+        long muscle = jdbc.queryForObject("SELECT id FROM muscle_group WHERE code='CORE'", Long.class);
+        String duplicate = body.replace("\"muscleRole\":\"PRIMARY\"}]",
+                "\"muscleRole\":\"PRIMARY\"},{\"muscleGroupId\":" + muscle + ",\"muscleRole\":\"SECONDARY\"}]");
+        for (String invalid : List.of(duplicate, body.replace("\"requiredQuantity\":null", "\"requiredQuantity\":0"),
+                body.replace("\"required\":true", "\"required\":null"), body.replace("\"difficulty\":\"BEGINNER\"", "\"difficulty\":\"UNKNOWN\""))) {
+            mvc.perform(post(ROOT + "/exercises").header("Authorization", ADMIN_TOKEN)
+                    .contentType(MediaType.APPLICATION_JSON).content(invalid)).andExpect(status().is(422));
+        }
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM exercise WHERE name='验收非法动作资料'", Integer.class));
+    }
+
+    @Test void rejectsInactiveExerciseReviewAndAllowsRevokingIt() throws Exception {
+        String body = fullExercise("验收停用动作");
+        mvc.perform(post(ROOT + "/exercises").header("Authorization", ADMIN_TOKEN)
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isCreated());
+        long id = exerciseId("验收停用动作");
+        reviewExercise(id, true, 200);
+        change("/catalog/EXERCISES/" + id + "/status", "{\"status\":\"INACTIVE\",\"reason\":\"停用验收\"}", 200);
+        mvc.perform(get(ROOT + "/exercises/" + id).header("Authorization", ADMIN_TOKEN)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reviewStatus").value("INACTIVE"));
+        reviewExercise(id, true, 422);
+        reviewExercise(id, false, 200);
+        assertFalse(bodyweightCandidates().contains(id));
+    }
+
+    @Test void freshMigrationProvidesSeveralRealBodyweightCandidates() {
+        var names = candidateLoader.load(candidateContext(), candidateRequirements()).candidates().stream()
+                .map(com.jaxon.smart_gym.agent.internal.model.WorkoutExerciseCandidate::name).toList();
+        assertTrue(names.containsAll(List.of("俯卧撑", "徒手深蹲", "反向弓步蹲", "站姿提踵", "鸟狗式", "死虫式")), names.toString());
+    }
+
+    private long bodyweightId() {
+        return jdbc.queryForObject("SELECT MIN(id) FROM equipment WHERE category='BODYWEIGHT' AND status='ACTIVE'", Long.class);
+    }
+
+    private long exerciseId(String name) {
+        return jdbc.queryForObject("SELECT id FROM exercise WHERE name=?", Long.class, name);
+    }
+
+    private String fullExercise(String name) {
+        long muscle = jdbc.queryForObject("SELECT id FROM muscle_group WHERE code='CORE'", Long.class);
+        return """
+                {"name":"%s","difficulty":"BEGINNER","defaultRestSeconds":60,"instructions":"验收执行说明",
+                 "contraindications":[],"muscles":[{"muscleGroupId":%d,"muscleRole":"PRIMARY"}],
+                 "equipment":[{"equipmentId":%d,"required":true,"requiredQuantity":null}]}
+                """.formatted(name, muscle, bodyweightId());
+    }
+
+    private ResultActions reviewExercise(long id, boolean eligible, int expected) throws Exception {
+        return mvc.perform(put(ROOT + "/exercises/" + id + "/agent-eligibility").header("Authorization", ADMIN_TOKEN)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"eligible\":" + eligible + ",\"reason\":\"资料复核验收\"}"))
+                .andExpect(status().is(expected));
+    }
+
+    private List<Long> bodyweightCandidates() {
+        return candidateLoader.load(candidateContext(), candidateRequirements()).candidates().stream()
+                .map(com.jaxon.smart_gym.agent.internal.model.WorkoutExerciseCandidate::exerciseId).toList();
+    }
+
+    private com.jaxon.smart_gym.agent.internal.context.HealthCoachContext candidateContext() {
+        return new com.jaxon.smart_gym.agent.internal.context.HealthCoachContext(MEMBER, java.time.LocalDate.of(2026, 11, 30),
+                "Asia/Shanghai", null, null, null, null, "BEGINNER", 3, 45, List.of("GENERAL_FITNESS"),
+                List.of(), true, List.of(), List.of());
+    }
+
+    private com.jaxon.smart_gym.agent.internal.model.WorkoutPlanRequirements candidateRequirements() {
+        var start = java.time.LocalDate.of(2026, 11, 30);
+        return new com.jaxon.smart_gym.agent.internal.model.WorkoutPlanRequirements("GENERAL_FITNESS", start, start.plusDays(6),
+                1, 3, 45, List.of(), com.jaxon.smart_gym.agent.internal.model.WorkoutPlanRequirements.EquipmentScope.BODYWEIGHT_ONLY);
+    }
+
     private void change(String path, String body, int expectedStatus) throws Exception {
         mvc.perform(patch(ROOT + path).header("Authorization", ADMIN_TOKEN).contentType(MediaType.APPLICATION_JSON)
                 .content(body)).andExpect(status().is(expectedStatus));
@@ -278,8 +448,13 @@ class AdminIntegrationTests {
     @Configuration(proxyBeanMethods = false)
     @EnableWebMvc
     @EnableTransactionManagement
-    @MapperScan(basePackageClasses = {WorkoutCatalogLockMapper.class, SysRefreshTokenMapper.class})
-    @Import({AdminController.class, AdminStore.class, AdminUserService.class, AdminCatalogService.class, AdminRunService.class,
+    @MapperScan(basePackageClasses = {WorkoutCatalogLockMapper.class, SysRefreshTokenMapper.class,
+            com.jaxon.smart_gym.training.internal.mapper.ExerciseMapper.class})
+    @Import({com.jaxon.smart_gym.media.internal.MediaConfiguration.class,
+            com.jaxon.smart_gym.media.internal.MediaAssetService.class, com.jaxon.smart_gym.media.internal.ImageUploadValidator.class, AdminController.class, AdminExerciseController.class,
+            com.jaxon.smart_gym.admin.internal.service.AdminExerciseService.class, WorkoutExerciseEligibilityEvaluator.class,
+            WorkoutExerciseCandidateLoader.class, com.jaxon.smart_gym.profile.internal.service.AvoidedExerciseService.class,
+            AdminStore.class, AdminUserService.class, AdminCatalogService.class, AdminRunService.class,
             AdminKnowledgeService.class, GlobalExceptionHandler.class, KnowledgeRetriever.class, WorkoutCatalogLockService.class,
             SecurityConfig.class, AccountAccess.class, RestAuthenticationEntryPoint.class, RestAccessDeniedHandler.class, MemberEndpoint.class, AuthService.class})
     static class Config {

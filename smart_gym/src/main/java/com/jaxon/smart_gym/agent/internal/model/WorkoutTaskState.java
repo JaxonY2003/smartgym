@@ -25,18 +25,45 @@ public record WorkoutTaskState(
         Map<Field, FieldSource> sources,
         List<String> missingFields,
         String lastQuestion,
-        JointMealRequest jointMealRequest) {
+        JointMealRequest jointMealRequest,
+        WorkoutRevisionTask revisionTask) {
 
     public WorkoutTaskState(int schemaVersion, String taskId, Phase phase, WorkoutRequirementPatch explicit,
             Map<Field, FieldSource> sources, List<String> missingFields, String lastQuestion) {
-        this(schemaVersion, taskId, phase, explicit, sources, missingFields, lastQuestion, null);
+        this(schemaVersion, taskId, phase, explicit, sources, missingFields, lastQuestion, null, null);
+    }
+
+    public WorkoutTaskState(
+            int schemaVersion,
+            String taskId,
+            Phase phase,
+            WorkoutRequirementPatch explicit,
+            Map<Field, FieldSource> sources,
+            List<String> missingFields,
+            String lastQuestion,
+            JointMealRequest jointMealRequest) {
+
+        this(
+                schemaVersion,
+                taskId,
+                phase,
+                explicit,
+                sources,
+                missingFields,
+                lastQuestion,
+                jointMealRequest,
+                null);
     }
 
     public WorkoutTaskState withJointMealRequest(JointMealRequest request) {
-        return new WorkoutTaskState(schemaVersion, taskId, phase, explicit, sources, missingFields, lastQuestion, request);
+        return new WorkoutTaskState(schemaVersion, taskId, phase, explicit, sources, missingFields, lastQuestion,
+                request, revisionTask);
     }
 
-    /** Original joint request and resolved meal date, retained during workout clarification. */
+    /**
+     * Original joint request and resolved meal date, retained during workout
+     * clarification.
+     */
     public record JointMealRequest(String originalContent, LocalDate date, boolean needsDate) {
         public JointMealRequest {
             if (originalContent == null || originalContent.isBlank() || originalContent.length() > 10000
@@ -52,6 +79,11 @@ public record WorkoutTaskState(
         if (schemaVersion != CURRENT_SCHEMA_VERSION) {
             throw new IllegalArgumentException(
                     "不支持的训练任务状态版本");
+        }
+
+        if (jointMealRequest != null && revisionTask != null) {
+            throw new IllegalArgumentException(
+                    "联合计划任务和计划修订任务不能同时存在");
         }
 
         requireId(taskId, "taskId");
@@ -225,6 +257,16 @@ public record WorkoutTaskState(
      * 不包含 userId、Run ID、字段来源或完整健康档案。
      */
     public Map<String, Object> promptHint() {
+
+        if (revisionTask != null) {
+            return Map.of(
+                    "taskType", "WORKOUT_PLAN_REVISION",
+                    "phase", phase.name(),
+                    "revisionTask", revisionTask,
+                    "missingFields", missingFields,
+                    "lastQuestion", lastQuestion == null ? "" : lastQuestion);
+        }
+
         var hint = new java.util.LinkedHashMap<String, Object>();
         hint.putAll(Map.of(
                 "taskType", jointMealRequest == null ? "WORKOUT_PLAN" : "WORKOUT_AND_MEAL_PLAN",

@@ -30,5 +30,7 @@ public class AgentConversation {
     private LocalDateTime updatedAt;
 
     private Integer lastMessageSequence;
+
+    private Long workoutRevisionDismissedVersion;
     
 }

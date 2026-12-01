@@ -562,7 +562,10 @@ GET /api/v1/equipment/{equipmentId}
   "category": "FREE_WEIGHT",
   "status": "ACTIVE",
   "brand": null,
-  "description": "2.5kg～30kg"
+  "description": "2.5kg～30kg",
+  "coverAssetId": null,
+  "coverUrl": null,
+  "coverUrlExpiresAt": null
 }
 ```
 
@@ -573,10 +576,29 @@ GET /api/v1/equipment/{equipmentId}
 ### 5.1 查询训练计划
 
 ```http
-GET /api/v1/workout-plans?status=ACTIVE&page=1&pageSize=20
+GET /api/v1/workout-plans?view=CURRENT&status=ACTIVE&page=1&pageSize=20
 GET /api/v1/workout-plans/today?date=2026-10-31
 GET /api/v1/workout-plans/{planId}
 ```
+
+列表新增 `view` 参数，默认 `CURRENT`：
+
+| 参数值 | 含义 |
+| --- | --- |
+| `CURRENT` | 未被新版替代的计划，包括当前启用计划和待确认激活的修订草稿 |
+| `HISTORY` | 已被新版替代的历史版本 |
+| `ALL` | 当前与历史全部计划 |
+
+`status` 与 `view` 同时过滤，`page`、`pageSize` 使用原分页协议；非法 `view` 返回 `422 VALIDATION_ERROR`。历史版本仍可通过详情接口读取。
+
+计划列表与详情响应新增字段：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `canReviseInPlace` | boolean | 当前是从未激活、没有训练记录且未被替代的 DRAFT，可确认后原地更新 |
+| `revisionParentPlanId` | number / null | 另存修订版的直接来源计划 |
+| `revisionRootPlanId` | number / null | 修订链最初计划；未发生修订的新计划可为空，按自身 ID 理解 |
+| `supersededByPlanId` | number / null | 非空表示已进入历史；指向替代本版的新计划 |
 
 计划响应：
 
@@ -672,6 +694,8 @@ PATCH 示例：
 
 - 同一用户最多保留一张未删除的 `ACTIVE` 训练计划。
 - `POST /workout-plans/{planId}/activate` 与 `PATCH status=ACTIVE`（恢复计划）使用相同规则：在同一事务中将其他 `ACTIVE` 计划改为 `PAUSED`，再激活目标计划。
+- 激活修订版时，将同一修订链的来源及已使用的旧版本标记为历史，保留原计划、训练日、动作及训练记录 ID。其他待激活的修订草稿仍保留在当前列表。
+- 历史版本不能再次激活或恢复，返回 `409 WORKOUT_PLAN_SUPERSEDED`，应通过 `supersededByPlanId` 查看新版。首次激活时间由服务端保存；改回 DRAFT 也不会重新取得原地修订资格。
 - 被暂停的计划与目标计划均递增 `version`；其他用户、已删除计划和其他非 ACTIVE 计划不受影响。
 - 同一用户的激活、修改和删除先锁定用户行，避免并发激活或旧状态覆盖；并发激活完成后以最后成功提交的激活结果为准。
 - 激活成功文案为“训练计划已激活”，被替换的计划是“暂停”，不是归档。
@@ -1054,6 +1078,60 @@ GET /api/v1/agent/conversations/{conversationId}/messages?page=1&pageSize=50
 
 `status` 支持 `ACTIVE`（默认）和 `ARCHIVED`。会话列表返回通用分页结构，`items` 为会话对象，包含 `id`、`title`、`status`、`lastMessageAt`、`createdAt`、`updatedAt`。已归档会话可以查询会话详情、消息历史和 Run 详情。已删除会话不会进入列表，其详情、消息和 Run 详情返回 `404 RESOURCE_NOT_FOUND`。
 
+#### 训练日修订的保存方式与版本关系
+
+训练日修订沿用 `WORKOUT_PLAN` 草稿及 `/agent/runs/{runId}/confirm` 确认接口。`plan_preview.draft.revision` 和 Run 中保存的 `draft.revision` 包含：
+
+```json
+{
+  "basePlanId": 30001,
+  "basePlanVersion": 3,
+  "baseDayId": 30011,
+  "beforeDayOfWeek": 3,
+  "afterDayOfWeek": 4,
+  "saveMode": "UPDATE_DRAFT"
+}
+```
+
+`saveMode` 由服务端生成并持久化，客户端只提交原确认请求，不能自行决定保存方式：
+
+| 值 | 适用条件 | 确认保存结果 |
+| --- | --- | --- |
+| `UPDATE_DRAFT` | 从未激活、无训练记录且未被替代的 DRAFT | 更新原训练日的星期，原计划版本加一，保留所有 ID，确认结果返回原计划 ID |
+| `CREATE_REVISION` | 已激活过或有训练记录的可修订计划 | 新建 DRAFT，写入来源和根计划 ID，确认结果返回新计划 ID |
+
+两种方式都需要用户手动激活。新修订版在激活前与来源计划同时可见；激活后，旧的已使用版本进入历史。确认时若原版本、归属、历史状态或保存方式适用条件发生变化，返回 `409 AGENT_CONFIRMATION_CONDITIONS_CHANGED`，要求重新生成预览。确认仍重新检查动作、器械和健康条件。
+
+保存与 `workout_plan_revision_history` 审计、Run 确认状态在一个事务中提交；记录修改前后完整快照。重复确认（包含更换幂等键）返回同一资源，不再修改版本或追加审计。原地更新保留最初创建的 `confirmed_run_id`，本次修订 Run 通过审计表关联资源，因此原创建 Run 的确认重放和徒手范围继承继续有效。
+
+兼容旧的待确认修订：缺少 `saveMode` 时按之前展示的“另存新版”处理。V33 仅依据同一用户已确认 Run 的整数 `revision.basePlanId` 回填旧计划关系；旧的未使用草稿来源转入历史；已经激活的旧修订会将其来源和已使用旧版归入历史，保留全部数据，不按名称推断关联。此迁移不会为过去的操作伪造前后快照审计。
+
+#### 训练日修订的历史恢复与退出
+
+`GET /api/v1/agent/conversations/{conversationId}` 的 `data` 新增 `workoutRevision`：
+
+```json
+{
+  "workoutRevision": { "planId": 7, "planVersion": 1 }
+}
+```
+
+仅当当前任务为待补充的计划修订、尚未主动退出且会话为 `ACTIVE` 时返回引用；其他情况为 `null`。前端选择历史会话时恢复横幅，并在续答的 `context.workoutRevision` 中携带该引用。后端也会在没有显式修订或训练反馈调整引用时续接未完成修订；显式引用优先。只读取当前请求之前已提交的任务状态，不从旧草稿或任意历史文本猜测目标计划。
+
+主动退出：
+
+```http
+DELETE /api/v1/agent/conversations/{conversationId}/workout-revision
+```
+
+无需请求体。成功返回 `200` 和通用响应包裹，`data: null`。服务端保存已退出的任务状态版本上限，保留原消息和历史快照；重复退出幂等。运行中的会话返回 `409 AGENT_CONVERSATION_BUSY`；非当前用户或非活动会话返回 `404 RESOURCE_NOT_FOUND`。前端收到成功后清除修订模式，失败则保留模式并允许重试。切换页面或会话只清除本地绑定，不代表退出业务任务。
+
+修订澄清回复在落库事务提交后发送一次 `token` 正文，再发送 `done`；若前端收到完成事件但没有正文或草稿预览，应使用 Run 查询和已保存消息恢复结果。
+
+训练日修订继承原计划关联的已确认 Run 中的结构化器械范围：`BODYWEIGHT_ONLY` 仍为仅徒手，`PROFILE` 仍按当前档案器械复核；新星期由修订后的计划计算。手工计划及缺少生成快照的旧计划按 `PROFILE` 检查。修订草稿确认保存时使用本次持久化的同一份需求重新检查当前条件。
+
+修订失败的 `WORKOUT_REVISION_UNAVAILABLE` 在 SSE `error.message` 与 Run 详情 `errorMessage` 中返回具体业务原因，例如缺少器械配置、某动作器械数量不足、原计划生成条件记录异常。前端对该错误码优先展示服务端业务原因，缺失时回退通用文案；其他错误码保留既有映射。
+
 ### 8.3 发送消息并获取 SSE 流
 
 ```http
@@ -1208,6 +1286,27 @@ data: {"runId":"run_01J9ABCDEF","node":"load_profile","message":"正在读取健
 
 Agent 写操作必须先返回 `plan_preview`，不得在发送消息接口中直接保存训练计划或饮食计划。
 
+#### 饮食记录的自然份量与补充对话（2026-11-27）
+
+发送消息继续使用 `POST /api/v1/agent/conversations/{conversationId}/messages`，例如 `content: "今天08:30早餐两个鸡蛋和一杯低脂牛奶，帮我记录"`。前端无需计算克数或传入食物 ID。
+
+- Agent 抽取原始数量和单位，服务端查询食物库及 `food_serving` 换算；已有种子数据中，两个鸡蛋换算为 100g，一杯低脂牛奶换算为 250ml。用户明确提供容量时优先采用，例如“一杯300ml”使用 300ml。
+- 没有精确食物名时先搜索本地食物库，提供候选名称请用户确认。例如“牛奶”不能直接当作“低脂牛奶”。此处尚未接入互联网搜索。
+- 缺餐次、时间或某项份量时，保存待补充餐并只追问缺项。用户可以只回复“08:30”“300ml”或候选名称。相对日期按首次提供的日期固定；明确重新记录另一餐时清空旧餐。切换话题或生成可确认预览后停止承接旧的待补充餐。
+- 待补充状态随该轮回复保存到 `agent_step`，按用户、会话及请求消息隔离；追问和预览均不写入正式饮食记录，仍需用户确认。
+
+`plan_preview` 的 `draftType=MEAL_RECORD` 时，`draft.mealRecord` 新增 `portionNotes: string[]`，运行详情同样返回该字段。前端应在确认卡片中展示换算依据；旧草稿缺失时按空数组处理。例如：
+
+```json
+{
+  "portionNotes": [
+    "鸡蛋：2个，按食物库「1个 ≈ 50g」估算为 100g；实际大小不同可在确认前告诉我。"
+  ]
+}
+```
+
+`items[].amount` 与 `items[].unit` 始终使用换算后的 g/ml。若食物库缺少相应份量或存在相互冲突的换算，继续询问该项重量/容量，不让模型生成未经核实的数值。
+
 ### 8.4 查询 Agent 运行详情
 
 ```http
@@ -1306,7 +1405,41 @@ POST /api/v1/agent/conversations/{conversationId}/feedback
 }
 ```
 
-`rating` 范围为 `1～5`，同一用户对同一消息只能提交一次，可使用幂等键更新反馈。
+`rating` 必填，为 `1～5` 的整数；`messageId` 必填，最长 64 字符。`comment` 选填，最多 200 字；空白说明保存为 `null`。`tags` 选填，最多 10 项，每项为 1～32 字符的非空白文本；服务端去除首尾空白、去重并排序，未填写时返回空数组。当前页面提供星级和说明，暂不展示标签选择。
+
+仅会话所有者可以评价该会话内已保存的 `ASSISTANT` 消息。每位用户对同一消息最多保存一条评价，暂不支持修改：相同内容重复提交返回原记录，不同内容重复提交返回 `409 AGENT_FEEDBACK_ALREADY_SUBMITTED`。此接口通过用户与消息的唯一约束及事务实现重复提交处理，不依赖 `Idempotency-Key`；该请求头不会触发评价更新。
+
+首次成功及相同内容重试均返回 `200`，统一响应体的 `data` 为：
+
+```json
+{
+  "messageId": "msg_01J9ABCDEF",
+  "rating": 5,
+  "tags": ["ACCURATE", "USEFUL"],
+  "comment": "建议比较实用",
+  "createdAt": "2026-11-26T12:00:00.000Z"
+}
+```
+
+查询单条消息的已存评价：
+
+```http
+GET /api/v1/agent/conversations/{conversationId}/messages/{messageId}/feedback
+```
+
+成功返回 `200`，`data` 为上述评价对象；尚未评价时为 `null`。用于重复提交冲突后的状态核实。
+
+消息历史的页码和游标查询均在每条消息中增加 `feedback` 字段，值为上述评价对象或 `null`；后端按页批量查询，前端无需逐条请求。归档会话可以读取已有评价，并允许重试原有的相同评价；提交新的评价返回 `409 AGENT_CONVERSATION_ARCHIVED`。
+
+| 场景 | HTTP 状态 / 错误码 |
+| --- | --- |
+| 评分、说明、标签或消息 ID 不合法 | `422 VALIDATION_ERROR` |
+| 评价用户消息等非助手消息 | `422 AGENT_FEEDBACK_MESSAGE_INVALID` |
+| 已评价后提交不同内容 | `409 AGENT_FEEDBACK_ALREADY_SUBMITTED` |
+| 在归档会话中首次评价 | `409 AGENT_CONVERSATION_ARCHIVED` |
+| 会话或消息不存在、消息不属于该会话、访问他人或已删除会话 | `404 RESOURCE_NOT_FOUND` |
+
+本功能仅保存用户对回答的评价，不自动修改 Agent Memory、提示词或模型参数。
 
 ### 8.7 重命名、归档、恢复和删除会话
 
@@ -1372,7 +1505,7 @@ GET /api/v1/admin/knowledge/search?q=训练前应该吃什么
 | `GET /api/v1/admin/catalog/{catalog}` | 可选 `keyword`（名称）、`status` 和分页参数 | 目录条目分页 |
 | `PATCH /api/v1/admin/catalog/{catalog}/{id}/status` | `{"status":"INACTIVE","reason":"目录复核"}` | 更新后的目录条目 |
 
-条目字段为 `id`、`name`、`detail`、`status`。四类目录均支持 `ACTIVE` 和 `INACTIVE`，器械还支持 `MAINTENANCE`。
+条目字段为 `id`、`name`、`detail`、`status`、`coverAssetId`、`coverUrl`、`coverUrlExpiresAt`。封面字段见 10.2.1。四类目录均支持 `ACTIVE` 和 `INACTIVE`，器械还支持 `MAINTENANCE`。
 
 | `catalog` | `detail` |
 | --- | --- |
@@ -1380,6 +1513,67 @@ GET /api/v1/admin/knowledge/search?q=训练前应该吃什么
 | `MUSCLES` | 肌群编码 |
 | `EQUIPMENT` | 器械类别 |
 | `FOODS` | 食物来源 |
+
+### 10.2.1 动作、器械、食物封面图片（已实现）
+
+以下写接口需要有效的管理员身份；普通会员通过动作、器械、食物的列表或详情接口获得封面地址。
+
+| 方法与 URL | 请求 | HTTP / `data` |
+| --- | --- | --- |
+| `POST /api/v1/admin/media/images` | `multipart/form-data`：`file` 文件、`purpose` 取下表对应值 | 201 / 上传资源信息 |
+| `PUT /api/v1/admin/catalog/{catalog}/{id}/cover` | JSON：`{"assetId":101}` | 200 / 封面关联信息 |
+| `DELETE /api/v1/admin/catalog/{catalog}/{id}/cover` | 无请求体 | 200 / 三个封面字段均为 `null` |
+
+`catalog` 与上传用途的对应关系：
+
+| catalog | purpose | 会员查询接口 |
+| --- | --- | --- |
+| `EXERCISES` | `EXERCISE_COVER` | `GET /api/v1/exercises`、`GET /api/v1/exercises/{id}` |
+| `EQUIPMENT` | `EQUIPMENT_COVER` | `GET /api/v1/equipment`、`GET /api/v1/equipment/{id}` |
+| `FOODS` | `FOOD_COVER` | `GET /api/v1/foods`、`GET /api/v1/foods/{id}` |
+
+三类目录的列表和详情均返回 `coverAssetId`、`coverUrl`、`coverUrlExpiresAt`，缺图时为 null。动作保留 `thumbnailUrl` 并与封面地址同步；尚未管理封面的旧动作兼容原 `thumbnail_url`。管理动作封面后清空旧字段，移除封面时不会恢复旧图。肌群不支持封面接口。
+
+上传响应 `data` 示例（外层沿用统一 `ApiResponse`）：
+
+```json
+{
+  "assetId": 101,
+  "purpose": "EQUIPMENT_COVER",
+  "contentType": "image/png",
+  "sizeBytes": 182340,
+  "width": 1200,
+  "height": 900,
+  "previewUrl": "临时预览地址",
+  "previewUrlExpiresAt": "2026-11-29T09:15:00Z"
+}
+```
+
+设置封面响应 `data`：
+
+```json
+{
+  "coverAssetId": 101,
+  "coverUrl": "临时图片访问地址",
+  "coverUrlExpiresAt": "2026-11-29T09:15:00Z"
+}
+```
+
+动作、器械、食物列表、详情及管理端目录项增加 `coverAssetId`、`coverUrl`、`coverUrlExpiresAt`。无封面时均为 `null`；存储关闭时保留已有 `coverAssetId`，已关联资源的地址与过期时间为 `null`。肌群目录的三个字段为 `null`。地址使用私有桶预签名 GET，默认有效期 15 分钟，查询时生成；不可持久化签名 URL，也不可更换签名中的 host/port。浏览器必须可访问配置的 MinIO API 地址。
+
+上传仅支持真实 JPEG/PNG，最大为 5MiB 与 `MINIO_MAX_UPLOAD_SIZE` 中较小者；单边最多 6000 像素，总像素最多 1600 万，后端实际解码验证。客户端不指定 bucket/objectKey。用途仅接受 `EQUIPMENT_COVER`、`EXERCISE_COVER`、`FOOD_COVER`，绑定时必须匹配目录类型。上传不会自动绑定目录条目，取消或关联失败的资源在无引用且上传超过 24 小时后可回收；临时失败重试可能产生新的未引用上传，由同一清理机制回收。重新上传生成全新对象路径。
+
+| 错误码 | HTTP | 含义 |
+| --- | --- | --- |
+| `IMAGE_INVALID` | 422 | 空文件、真实格式不符、损坏图片或像素超限 |
+| `IMAGE_TOO_LARGE` | 413 | 文件或 multipart 请求超过上传限制 |
+| `STORAGE_DISABLED` | 503 | 存储未启用 |
+| `STORAGE_UNAVAILABLE` | 503 | 对象存储操作失败，可稍后重试 |
+| `RESOURCE_NOT_FOUND` | 404 | 设置封面时目录条目或资源不存在 |
+| `MEDIA_UNAVAILABLE` | 409 | 资源未就绪、用途不符、所在桶不符，或已进入清理流程；重新上传 |
+| `VALIDATION_ERROR` | 422 | assetId 非正整数，或图片用途不支持 |
+
+缺少 multipart 文件/用途返回 400；未登录返回 401，非管理员写入返回 403。移除仅清空关联，不会立即删除文件。绑定失败保留原封面；清理删除失败保留待删除状态并重试。上传、关联变更和移除写入审计日志。
 
 ### 10.3 Agent 运行日志
 

@@ -12,7 +12,7 @@ import type {
 
 /** 分页查询训练计划（5.1） */
 export async function getWorkoutPlans(
-  query: { status?: string } & { page: number; pageSize: number },
+  query: { status?: string; view?: 'CURRENT' | 'HISTORY' | 'ALL' } & { page: number; pageSize: number },
 ): Promise<PageData<WorkoutPlan>> {
   const { data: body } = await request.get<ApiEnvelope<PageData<WorkoutPlan>>>('/workout-plans', {
     params: query,

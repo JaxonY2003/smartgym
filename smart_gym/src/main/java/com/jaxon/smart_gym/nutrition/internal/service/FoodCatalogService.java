@@ -1,5 +1,7 @@
 package com.jaxon.smart_gym.nutrition.internal.service;
 
+import com.jaxon.smart_gym.media.internal.MediaAssetService;
+
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -41,6 +43,7 @@ public class FoodCatalogService {
     private static final BigDecimal CANONICAL_AMOUNT = BigDecimal.valueOf(100);
     private static final String CANONICAL_UNIT = "g";
 
+    private final MediaAssetService media;
     private final FoodMapper foodMapper;
     private final FoodCategoryMapper foodCategoryMapper;
     private final FoodNutritionMapper foodNutritionMapper;
@@ -54,7 +57,8 @@ public class FoodCatalogService {
             FoodNutritionMapper foodNutritionMapper,
             FoodServingMapper foodServingMapper,
             FoodAllergenMapper foodAllergenMapper,
-            AllergenMapper allergenMapper) {
+            AllergenMapper allergenMapper, MediaAssetService media) {
+        this.media = media;
         this.foodMapper = foodMapper;
         this.foodCategoryMapper = foodCategoryMapper;
         this.foodNutritionMapper = foodNutritionMapper;
@@ -133,6 +137,39 @@ public class FoodCatalogService {
                 .toList();
     }
 
+    public record PortionConversion(BigDecimal amount, String unit, String servingName,
+            BigDecimal servingAmount, BigDecimal servingCount) {}
+
+    /** 查询目录中的常用份量；模型不负责估算克数。冲突的份量需要用户确认。 */
+    @Transactional(readOnly = true)
+    public PortionConversion convertPortion(Long foodId, BigDecimal count, String unit) {
+        String normalized = normalizePortionUnit(unit);
+        var pattern = java.util.regex.Pattern.compile("^(半|[0-9]+(?:\\.[0-9]+)?)(个|只|枚|杯|碗|份|片|根|块|盘|勺|袋|盒|瓶)$");
+        PortionConversion selected = null;
+        for (var row : foodServingMapper.selectList(new LambdaQueryWrapper<FoodServing>()
+                .eq(FoodServing::getFoodId, foodId).orderByDesc(FoodServing::getIsDefault).orderByAsc(FoodServing::getId))) {
+            var match = pattern.matcher(row.getName() == null ? "" : row.getName().replace(" ", ""));
+            if (!match.matches() || !normalizePortionUnit(match.group(2)).equals(normalized)
+                    || row.getAmount() == null || row.getAmount().signum() <= 0
+                    || !("g".equals(row.getUnit()) || "ml".equals(row.getUnit()))) continue;
+            var servingCount = "半".equals(match.group(1)) ? new BigDecimal("0.5") : new BigDecimal(match.group(1));
+            if (servingCount.signum() <= 0) continue;
+            var amount = count.multiply(row.getAmount()).divide(servingCount, 3, java.math.RoundingMode.HALF_UP);
+            var candidate = new PortionConversion(amount, row.getUnit(), row.getName(), row.getAmount(), servingCount);
+            if (selected != null && (!selected.unit().equals(candidate.unit())
+                    || selected.amount().compareTo(candidate.amount()) != 0)) return null;
+            selected = candidate;
+        }
+        return selected;
+    }
+
+    public static String normalizePortionUnit(String unit) {
+        return switch (unit == null ? "" : unit.strip()) {
+            case "只", "枚" -> "个";
+            default -> unit == null ? "" : unit.strip();
+        };
+    }
+
     private void applyAllergenExclusions(LambdaQueryWrapper<Food> query, String excludeAllergens) {
         List<String> codes = splitCodes(excludeAllergens);
         if (codes.isEmpty()) {
@@ -186,13 +223,16 @@ public class FoodCatalogService {
         Map<Long, FoodServing> servingByFood = loadDefaultServings(foodIds);
         Map<Long, List<String>> allergensByFood = loadAllergens(foodIds);
 
+        var covers = media.covers(foods.stream().map(Food::getCoverAssetId).filter(java.util.Objects::nonNull).toList());
         return foods.stream()
                 .map(food -> toResponse(
                         food,
-                        categories.get(food.getCategoryId()),
+                        food.getCategoryId() == null ? null : categories.get(food.getCategoryId()),
                         nutritionByFood.get(food.getId()),
                         servingByFood.get(food.getId()),
-                        allergensByFood.getOrDefault(food.getId(), List.of())))
+                        allergensByFood.getOrDefault(food.getId(), List.of()),
+                        food.getCoverAssetId() == null ? MediaAssetService.Cover.EMPTY
+                                : covers.getOrDefault(food.getCoverAssetId(), MediaAssetService.Cover.EMPTY)))
                 .toList();
     }
 
@@ -269,7 +309,7 @@ public class FoodCatalogService {
             FoodCategory category,
             FoodNutrition nutrition,
             FoodServing serving,
-            List<String> allergens) {
+            List<String> allergens, MediaAssetService.Cover cover) {
         FoodNutritionResponse nutritionResponse = nutrition == null
                 ? null
                 : new FoodNutritionResponse(
@@ -289,6 +329,6 @@ public class FoodCatalogService {
                 nutritionResponse,
                 allergens,
                 food.getSource(),
-                food.getSourceVersion());
+                food.getSourceVersion(), food.getCoverAssetId(), cover.coverUrl(), cover.coverUrlExpiresAt());
     }
 }

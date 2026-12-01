@@ -242,7 +242,7 @@ test('浏览器：按批生成知识向量，失败后保留进度并可重试',
 test('浏览器：会员访问后台被送回会员首页', async (t) => {
   const { page, calls } = await setup(t, 'MEMBER')
   await page.goto(`${baseURL}/admin/agent-logs`)
-  await page.waitForURL('**/dashboard')
+  await page.waitForURL((url) => url.pathname === '/')
   assert.ok(!calls.some(({ path }) => path.startsWith('/admin/')))
 })
 

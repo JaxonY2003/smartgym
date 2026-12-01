@@ -98,11 +98,21 @@ public class WorkoutService {
             String status,
             long page,
             long pageSize) {
+        return listPlans(userId, status, "CURRENT", page, pageSize);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<WorkoutPlanResponse> listPlans(Long userId, String status, String view, long page, long pageSize) {
+        if (!Set.of("CURRENT", "HISTORY", "ALL").contains(view)) {
+            throw new BusinessException("VALIDATION_ERROR", "计划视图必须为 CURRENT、HISTORY 或 ALL", HttpStatus.UNPROCESSABLE_ENTITY);
+        }
         LambdaQueryWrapper<WorkoutPlan> query = new LambdaQueryWrapper<WorkoutPlan>()
                 .eq(WorkoutPlan::getUserId, userId)
                 .isNull(WorkoutPlan::getDeletedAt)
                 .orderByDesc(WorkoutPlan::getUpdatedAt)
                 .orderByDesc(WorkoutPlan::getId);
+        if ("CURRENT".equals(view)) query.isNull(WorkoutPlan::getSupersededByPlanId);
+        if ("HISTORY".equals(view)) query.isNotNull(WorkoutPlan::getSupersededByPlanId);
         String normalizedStatus = normalizePlanStatus(status, true);
         if (normalizedStatus != null) {
             query.eq(WorkoutPlan::getStatus, normalizedStatus);
@@ -342,7 +352,7 @@ public class WorkoutService {
             plan.setTrainingDaysPerWeek(request.trainingDaysPerWeek());
         }
         if (ACTIVE.equals(plan.getStatus())) {
-            workoutPlanMapper.pauseOtherActivePlans(userId, planId);
+            prepareActivation(userId, plan);
         }
         plan.setVersion(defaultValue(plan.getVersion(), 1) + 1);
         workoutPlanMapper.updateById(plan);
@@ -353,11 +363,48 @@ public class WorkoutService {
     public WorkoutPlanResponse activatePlan(Long userId, Long planId) {
         lockPlanOwner(userId);
         WorkoutPlan plan = requirePlan(userId, planId);
-        workoutPlanMapper.pauseOtherActivePlans(userId, planId);
+        prepareActivation(userId, plan);
         plan.setStatus(ACTIVE);
         plan.setVersion(defaultValue(plan.getVersion(), 1) + 1);
         workoutPlanMapper.updateById(plan);
         return getPlan(userId, planId);
+    }
+
+    private void prepareActivation(Long userId, WorkoutPlan plan) {
+        if (plan.getSupersededByPlanId() != null) {
+            throw conflict("WORKOUT_PLAN_SUPERSEDED", "该计划已被新版替代，请查看最新版本");
+        }
+        workoutPlanMapper.pauseOtherActivePlans(userId, plan.getId());
+        if (plan.getRevisionParentPlanId() != null) {
+            workoutPlanMapper.moveFamilyToHistory(userId, plan.getId(),
+                    plan.getRevisionRootPlanId(), plan.getRevisionParentPlanId());
+        }
+        if (plan.getFirstActivatedAt() == null) plan.setFirstActivatedAt(LocalDateTime.now(clock));
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public WorkoutPlanResponse moveConfirmedDraftDay(Long userId, String runId, Long planId,
+            int version, Long dayId, int weekday) {
+        lockPlanOwner(userId);
+        WorkoutPlan plan = workoutPlanMapper.selectRevisionSourceForUpdate(userId, planId);
+        if (plan == null || plan.getVersion() != version || !canReviseInPlace(plan)) {
+            throw conflict("AGENT_CONFIRMATION_CONDITIONS_CHANGED", "原草稿已变化或已使用，请重新发起调整");
+        }
+        var day = workoutPlanDayMapper.selectById(dayId);
+        if (day == null || !planId.equals(day.getPlanId())) throw conflict("AGENT_DRAFT_INVALID", "原训练日已变化");
+        day.setDayOfWeek(weekday);
+        workoutPlanDayMapper.updateById(day);
+        // 保留首次创建 Run 的关联；本次修订 Run 由修订历史表关联同一资源。
+        plan.setVersion(version+1);
+        workoutPlanMapper.updateById(plan);
+        return getPlan(userId, planId);
+    }
+
+    private boolean canReviseInPlace(WorkoutPlan plan) {
+        return DRAFT.equals(plan.getStatus()) && plan.getFirstActivatedAt() == null
+                && plan.getSupersededByPlanId() == null
+                && workoutSessionMapper.selectCount(new LambdaQueryWrapper<WorkoutSession>()
+                        .eq(WorkoutSession::getPlanId, plan.getId())) == 0;
     }
 
     @Transactional
@@ -376,6 +423,7 @@ public class WorkoutService {
 
     @Transactional
     public WorkoutSessionResponse createSession(Long userId, WorkoutSessionCreateRequest request) {
+        lockPlanOwner(userId);
         Long planId = request.planId();
         Long planDayId = request.planDayId();
         if (planDayId != null) {
@@ -597,7 +645,9 @@ public class WorkoutService {
                 parseJsonList(plan.getAssumptionsJson()),
                 dayResponses,
                 toUtc(plan.getCreatedAt()),
-                toUtc(plan.getUpdatedAt()));
+                toUtc(plan.getUpdatedAt()),
+                canReviseInPlace(plan), plan.getRevisionParentPlanId(), plan.getRevisionRootPlanId(),
+                plan.getSupersededByPlanId());
     }
 
     private WorkoutPlanResponse.WorkoutPlanDayResponse toPlanDayResponse(WorkoutPlanDay day) {

@@ -27,6 +27,10 @@ public class WorkoutPlan extends BaseEntity {
     private String assumptionsJson;
     private String confirmedRunId;
     private Integer version;
+    private Long revisionParentPlanId;
+    private Long revisionRootPlanId;
+    private Long supersededByPlanId;
+    private LocalDateTime firstActivatedAt;
     private Long createdByUserId;
     private LocalDateTime deletedAt;
 }

@@ -29,6 +29,9 @@ export interface NutritionPer100g {
 
 /** 食物（6.1） */
 export interface Food {
+  coverAssetId?: number | null
+  coverUrl?: string | null
+  coverUrlExpiresAt?: string | null
   id: number
   name: string
   category: FoodCategory

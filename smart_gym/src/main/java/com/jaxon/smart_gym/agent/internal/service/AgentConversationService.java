@@ -18,18 +18,28 @@ import com.jaxon.smart_gym.agent.internal.domain.CreateConversationRequest;
 import com.jaxon.smart_gym.agent.internal.entity.AgentConversation;
 import com.jaxon.smart_gym.agent.internal.mapper.AgentConversationMapper;
 import com.jaxon.smart_gym.agent.internal.mapper.AgentRunMapper;
+import com.jaxon.smart_gym.agent.internal.mapper.AgentWorkoutTaskSnapshotMapper;
+import com.jaxon.smart_gym.agent.internal.model.WorkoutTaskState;
 import com.jaxon.smart_gym.common.exception.BusinessException;
 import com.jaxon.smart_gym.common.response.PageResponse;
+
+import tools.jackson.databind.json.JsonMapper;
 
 @Service
 public class AgentConversationService {
 
     private final AgentConversationMapper conversationMapper;
     private final AgentRunMapper runMapper;
+    private final AgentWorkoutTaskSnapshotMapper snapshots;
+    private final JsonMapper json;
 
-    public AgentConversationService(AgentConversationMapper conversationMapper, AgentRunMapper runMapper) {
+    public AgentConversationService(AgentConversationMapper conversationMapper, AgentRunMapper runMapper,
+            AgentWorkoutTaskSnapshotMapper snapshots,
+            JsonMapper json) {
         this.conversationMapper = conversationMapper;
         this.runMapper = runMapper;
+        this.snapshots = snapshots;
+        this.json = json;
     }
 
     @Transactional
@@ -76,6 +86,7 @@ public class AgentConversationService {
         return PageResponse.of(items, result.getCurrent(), result.getSize(), result.getTotal());
     }
 
+    @Transactional(readOnly = true, timeout = 3)
     public AgentConversationResponse getOwnedConversation(
             Long userId,
             String conversationId) {
@@ -89,7 +100,31 @@ public class AgentConversationService {
                     HttpStatus.NOT_FOUND);
         }
 
-        return toResponse(conversation);
+        var response = toResponse(conversation);
+        var snapshot = AgentConversationStatus.ACTIVE.name().equals(conversation.getStatus())
+                ? snapshots.selectVisible(userId, conversationId, Integer.MAX_VALUE) : null;
+        long dismissed = conversation.getWorkoutRevisionDismissedVersion() == null
+                ? 0 : conversation.getWorkoutRevisionDismissedVersion();
+        var revision = snapshot == null || snapshot.getStateVersion() <= dismissed ? null
+                : WorkoutTaskStateStore.pendingRevision(json.readValue(snapshot.getStateJson(),
+                        WorkoutTaskState.class));
+        return new AgentConversationResponse(response.id(), response.title(), response.status(),
+                response.lastMessageAt(), response.createAt(), response.updateAt(), revision);
+    }
+
+    /** 与消息写入使用相同的会话锁，退出时不修改历史快照。 */
+    @Transactional
+    public void dismissWorkoutRevision(Long userId, String conversationId) {
+        var conversation = conversationMapper.selectOwnedActiveForUpdate(userId, conversationId);
+        if (conversation == null) {
+            throw new BusinessException("RESOURCE_NOT_FOUND", "Agent 会话不存在", HttpStatus.NOT_FOUND);
+        }
+        if (runMapper.existsRunningInConversation(conversationId)) {
+            throw new BusinessException("AGENT_CONVERSATION_BUSY", "对话仍在生成回复，请稍后重试", HttpStatus.CONFLICT);
+        }
+        var snapshot = snapshots.selectHeadForUpdate(userId, conversationId);
+        conversationMapper.dismissWorkoutRevision(userId, conversationId,
+                snapshot == null ? 0 : snapshot.getStateVersion());
     }
 
     @Transactional

@@ -6,6 +6,8 @@ import request from '@/utils/request'
 import type { ApiEnvelope, PageData } from '@/types/api/common'
 import type {
   AgentConversation,
+  AgentFeedback,
+  SubmitAgentFeedbackRequest,
   AgentMessage,
   AgentMessageCursorPage,
   AgentRunDetail,
@@ -42,6 +44,11 @@ export async function getConversation(conversationId: string): Promise<AgentConv
     `/agent/conversations/${conversationId}`, { silent: true },
   )
   return body.data
+}
+
+/** 持久化退出修订；历史消息和快照仍保留。 */
+export async function dismissWorkoutRevision(conversationId: string): Promise<void> {
+  await request.delete(`/agent/conversations/${conversationId}/workout-revision`, { silent: true })
 }
 
 export async function renameConversation(conversationId: string, title: string): Promise<AgentConversation> {
@@ -116,10 +123,28 @@ export async function confirmRun(
   return body.data
 }
 
-/** 消息反馈（8.6）。同一消息仅一次，幂等键由拦截器注入 */
+/** 每条回答评价一次；相同内容重试由服务端返回原记录。 */
 export async function submitFeedback(
   conversationId: string,
-  payload: { messageId: string; rating: number; tags?: string[]; comment?: string },
-): Promise<void> {
-  await request.post(`/agent/conversations/${conversationId}/feedback`, payload)
+  payload: SubmitAgentFeedbackRequest,
+  options: AgentReadOptions = {},
+): Promise<AgentFeedback> {
+  const { data: body } = await request.post<ApiEnvelope<AgentFeedback>>(
+    `/agent/conversations/${conversationId}/feedback`, payload,
+    { silent: true, signal: options.signal },
+  )
+  return body.data
+}
+
+/** 用于其他页面已提交评价后的状态核实。日常历史加载随消息批量返回评价。 */
+export async function getFeedback(
+  conversationId: string,
+  messageId: string,
+  options: AgentReadOptions = {},
+): Promise<AgentFeedback | null> {
+  const { data: body } = await request.get<ApiEnvelope<AgentFeedback | null>>(
+    `/agent/conversations/${conversationId}/messages/${messageId}/feedback`,
+    { silent: true, signal: options.signal },
+  )
+  return body.data
 }

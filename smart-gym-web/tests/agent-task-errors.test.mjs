@@ -21,3 +21,13 @@ for (const [code, expected] of [
     assert.equal(errorMessageOf(code), expected)
   })
 }
+
+
+test('计划修订显示具体业务原因，缺失原因时保留通用文案', () => {
+  const detail = '暂时无法调整：请先配置可用器械及数量，或明确本次只做徒手训练。'
+  assert.equal(errorMessageOf('WORKOUT_REVISION_UNAVAILABLE', detail), detail)
+  assert.equal(errorMessageOf('WORKOUT_REVISION_UNAVAILABLE', '  '), errorMessageOf('WORKOUT_REVISION_UNAVAILABLE'))
+  assert.equal(errorMessageOf('WORKOUT_REVISION_UNAVAILABLE', null), errorMessageOf('WORKOUT_REVISION_UNAVAILABLE'))
+  assert.equal(errorMessageOf('INTERNAL_ERROR', 'SQL connection secret'), '服务开小差了，请稍后重试')
+  assert.equal(errorMessageOf('WORKOUT_REVISION_UNAVAILABLE', 'x'.repeat(2000)).length, 1000)
+})

@@ -14,6 +14,17 @@ import com.jaxon.smart_gym.agent.internal.model.*;
 import com.jaxon.smart_gym.agent.internal.model.WorkoutRequirementPatch.*;
 
 class WorkoutTaskStatePolicyTests {
+    @Test
+    void ordinaryGenerationStartsNewTaskAfterRevision() {
+        var previous = new WorkoutTaskState(1, "revision-task", WorkoutTaskState.Phase.COLLECTING,
+                WorkoutTaskState.emptyPatch(), Map.of(), List.of("revision.toDayOfWeek"), "移到哪天？", null,
+                new WorkoutRevisionTask(101L, 3, 3, null));
+        var actual = WorkoutTaskStatePolicy.accumulate(context(previous), WorkoutTaskState.Action.CONTINUE,
+                fullPatch(), DATE);
+        assertNotEquals(previous.taskId(), actual.taskId());
+        assertEquals(fullPatch(), actual.explicit());
+    }
+
     @ParameterizedTest @EnumSource(Field.class)
     void omittedFieldsRetainTheirValueAndOriginalSource(Field field) {
         var previous = state(fullPatch());

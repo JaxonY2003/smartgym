@@ -9,15 +9,26 @@
     "test:browser": "node tests/agent-confirmation.browser.mjs",
     "test:browser:admin": "node tests/admin.browser.mjs",
     "test:browser:adjustment": "node tests/workout-adjustment.browser.mjs",
+    "test:browser:feedback": "node tests/agent-feedback.browser.mjs",
     "test:browser:recovery": "node tests/agent-run-recovery.browser.mjs",
     "build": "vue-tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:browser:revision": "node tests/workout-revision.browser.mjs",
+    "test:browser:input": "node tests/agent-input.browser.mjs",
+    "test:browser:catalog": "node tests/catalog-cover.browser.mjs",
+    "test:browser:equipment": "node tests/equipment-cover.browser.mjs",
+    "test:browser:home": "node tests/home-route.browser.mjs",
+    "test:browser:exercise-admin": "node tests/admin-exercise.browser.mjs",
+    "test:browser:users-admin": "node tests/admin-users.browser.mjs",
+    "test:browser:logs-admin": "node tests/admin-logs.browser.mjs"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.2",
     "axios": "^1.21.0",
+    "dompurify": "^3.5.0",
     "echarts": "^6.1.0",
     "element-plus": "^2.14.7",
+    "marked": "^18.3.0",
     "pinia": "^4.1.0",
     "vue": "^3.5.44",
     "vue-router": "^4.6.4"

@@ -12,6 +12,9 @@ public record FoodResponse(
         FoodNutritionResponse nutritionPer100g,
         List<String> allergens,
         String source,
-        String sourceVersion
+        String sourceVersion,
+        Long coverAssetId,
+        String coverUrl,
+        java.time.Instant coverUrlExpiresAt
 ) {
 }

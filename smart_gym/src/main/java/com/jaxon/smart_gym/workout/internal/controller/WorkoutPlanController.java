@@ -46,11 +46,12 @@ public class WorkoutPlanController {
     public ResponseEntity<ApiResponse<PageResponse<WorkoutPlanResponse>>> listPlans(
             @AuthenticationPrincipal Jwt jwt,
             @RequestParam(required = false) String status,
+            @RequestParam(defaultValue = "CURRENT") String view,
             @RequestParam(defaultValue = "1") @Min(value = 1, message = "页码必须从 1 开始") long page,
             @RequestParam(defaultValue = "20") @Min(value = 1, message = "每页数量必须大于 0") @Max(value = 100, message = "每页最多 100 条") long pageSize,
             HttpServletRequest request) {
         PageResponse<WorkoutPlanResponse> data = workoutService.listPlans(
-                userId(jwt), status, page, pageSize);
+                userId(jwt), status, view, page, pageSize);
         return ResponseEntity.ok(ApiResponse.success(data, traceId(request)));
     }
 

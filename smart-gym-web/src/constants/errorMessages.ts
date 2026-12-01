@@ -17,6 +17,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   EQUIPMENT_NOT_FOUND: '器械不存在，请刷新后重新选择',
   EQUIPMENT_UNAVAILABLE: '器械已停用，请刷新器械目录并重新选择',
   EQUIPMENT_DATA_INVALID: '器械配置数据异常，请联系管理员',
+  EXERCISE_REVIEW_NOT_READY: '动作资料尚未完善或已停用，请检查审核提示',
+  CATALOG_ITEM_DUPLICATE: '同名条目已存在，请改用其他名称或先维护已有条目',
   PLAN_NOT_FOUND: '训练计划不存在，请刷新列表',
   PLAN_DAY_NOT_FOUND: '训练日不存在，请刷新训练计划',
   SESSION_NOT_FOUND: '训练记录不存在，请刷新列表',
@@ -29,6 +31,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
   UNSUPPORTED_MEDIA_TYPE: '请求内容类型不受支持，请联系管理员',
   VALIDATION_ERROR: '请求参数校验失败',
   DATA_CONFLICT: '数据冲突：数据已存在或不满足保存约束，请刷新后检查',
+  WORKOUT_PLAN_SUPERSEDED: '该计划已被新版替代，请查看最新版本',
+  WORKOUT_REVISION_UNAVAILABLE: '当前计划无法调整，请检查计划信息、档案和器械条件',
+  WORKOUT_REVISION_SOURCE_CHANGED: '原计划已经变化，请返回计划详情重新发起调整',
+  WORKOUT_REVISION_NO_CHANGE: '原训练日和目标训练日相同，请换一个目标星期',
+  WORKOUT_REVISION_DAY_NOT_FOUND: '原计划没有对应训练日，请重新选择',
+  WORKOUT_REVISION_DAY_CONFLICT: '目标星期已经安排训练，请选择其他星期；暂不支持合并或交换',
   WORKOUT_ADJUSTMENT_UNAVAILABLE: '这条反馈或原计划暂不能用于调整，请检查训练记录',
   WORKOUT_ADJUSTMENT_INSUFFICIENT_HISTORY: '这次还没有三次可比较的记录。请在同一计划的同一训练日继续记录该动作。',
   WORKOUT_ADJUSTMENT_NO_CHANGE: '当前训练记录和计划没有符合组数调整条件的动作。',
@@ -55,6 +63,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   AGENT_MESSAGE_STATE_INVALID: '消息关联状态异常，请刷新会话后检查结果',
   AGENT_RUN_NOT_FOUND: 'Agent 运行记录不存在',
   AGENT_OUTPUT_INVALID: '模型输出无法解析，请重试',
+  AGENT_FEEDBACK_ALREADY_SUBMITTED: '该回答已评价，暂不支持修改',
+  AGENT_FEEDBACK_MESSAGE_INVALID: '只能评价 Agent 的回答',
   AGENT_CONVERSATION_BUSY: '对话仍在生成回复，请稍后重试',
   AGENT_CONVERSATION_ARCHIVED: '请先恢复会话，再处理草稿',
   AGENT_BUSY: '当前任务较多，请稍后重试',
@@ -76,7 +86,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
 export const UNKNOWN_ERROR_MESSAGE = '请求失败，请稍后重试'
 
-export function errorMessageOf(code?: string): string {
+export function errorMessageOf(code?: string, detail?: string | null): string {
+  // 修订错误由后端构造可操作的业务原因；其他错误继续使用既有映射。
+  if (code === 'WORKOUT_REVISION_UNAVAILABLE' && typeof detail === 'string' && detail.trim()) {
+    return detail.trim().slice(0, 1000)
+  }
   if (code && ERROR_MESSAGES[code]) return ERROR_MESSAGES[code]
   if (code?.startsWith('HTTP_')) return `请求失败（${code.slice(5)}）`
   return UNKNOWN_ERROR_MESSAGE

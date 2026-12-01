@@ -41,6 +41,9 @@ for (const [code, expected] of cases) {
         if (!url.pathname.startsWith('/api/')) return route.continue()
         const path = url.pathname.replace('/api/v1', '')
         const respond = data => route.fulfill({ json: envelope(data) })
+        if (/^\/agent\/conversations\/[^/]+$/.test(path) && req.method() === 'GET') {
+          return respond({ id: path.split('/').pop(), status: 'ACTIVE', workoutRevision: null, createdAt })
+        }
         if (path === '/auth/me') return respond({ id: 7, account: 'mock', displayName: '工具错误验收', roles: ['MEMBER'], avatarUrl: null, createdAt })
         if (path === '/agent/conversations' && req.method() === 'GET') return respond(pageData([
           { id: 'conv-tool', title: '工具错误测试会话', status: 'ACTIVE', createdAt },

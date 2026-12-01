@@ -59,6 +59,9 @@ async function setup(t, options = {}) {
     if (!url.pathname.startsWith('/api/')) return route.continue()
     const path = url.pathname.replace('/api/v1', '')
     const respond = (data, status = 200, code = 'OK') => route.fulfill({ status, json: envelope(data, code) })
+    if (/^\/agent\/conversations\/[^/]+$/.test(path) && request.method() === 'GET') {
+      return respond({ id: path.split('/').pop(), status: 'ACTIVE', workoutRevision: null, createdAt })
+    }
     if (path === '/auth/me') return respond({ id: 7, account: 'mock', displayName: '验收用户', roles: ['MEMBER'], avatarUrl: null, createdAt })
     if (path === '/auth/refresh') return respond({ accessToken: 'mock-refreshed-token', refreshToken: 'mock-refreshed-refresh', expiresIn: 3600 })
     if (path === '/agent/conversations') return respond(pageData(conversations))

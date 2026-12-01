@@ -44,6 +44,9 @@ async function fixture(t, options = {}) {
     if (!url.pathname.startsWith('/api/')) return route.continue()
     const path = url.pathname.replace('/api/v1', '')
     const respond = data => route.fulfill({ json: envelope(data) })
+    if (/^\/agent\/conversations\/[^/]+$/.test(path) && req.method() === 'GET') {
+      return respond({ id: path.split('/').pop(), status: 'ACTIVE', workoutRevision: null, createdAt })
+    }
     if (path === '/auth/me') return respond({ id: 7, account: 'mock', displayName: '调用记录验收', roles: ['MEMBER'], avatarUrl: null, createdAt })
     if (path === '/agent/conversations' && req.method() === 'GET') return respond(pageData([
       { id: 'conv-tool', title: '工具记录验收会话', status: 'ACTIVE', createdAt },
@@ -66,6 +69,7 @@ async function fixture(t, options = {}) {
   const page = await context.newPage()
   page.on('pageerror', e => state.errors.push(e.message))
   await page.goto(`${baseURL}/agent`)
+  if (options.mobile) await page.locator('.chat-index-toggle').click()
   await page.getByRole('button', { name: '工具记录验收会话', exact: true }).click()
   if (!options.history) {
     await page.locator('textarea').fill(options.question || user.content)

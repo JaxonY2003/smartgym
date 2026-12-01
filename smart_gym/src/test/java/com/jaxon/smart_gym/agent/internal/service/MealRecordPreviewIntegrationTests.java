@@ -88,6 +88,9 @@ class MealRecordPreviewIntegrationTests {
     @Autowired AgentConfirmationService confirmation;
     @Autowired AgentTaskWorker worker;
     @Autowired WorkoutTaskStateStore states;
+    @Autowired AgentConversationService conversations;
+    private final List<String> revisionEventNames = new ArrayList<>();
+    private final List<Object> revisionEventPayloads = new ArrayList<>();
     @Autowired WorkoutPlanRequirementsResolver workoutResolver;
     @Autowired WorkoutService workouts;
     @Autowired WorkoutExerciseCandidateLoader workoutCandidates;
@@ -121,6 +124,107 @@ class MealRecordPreviewIntegrationTests {
         jdbc.update("DELETE FROM dietary_restriction WHERE user_id=?", USER);
         jdbc.update("DELETE FROM food_preference WHERE user_id=?", USER);
         jdbc.update("UPDATE food SET status='INACTIVE' WHERE id=?", foodId);
+    }
+
+    @Test void piecesAndTimeOnlyFollowupReachConfirmablePreviewUsingPersistedState() {
+        jdbc.update("INSERT INTO food_serving(food_id,name,amount,unit,gram_weight,is_default) VALUES (?,'1个',50,'g',50,1)", foodId);
+        when(gateway.generateStructured(any(), eq(MealRecordExtraction.class))).thenReturn(
+                new MealRecordExtraction("BREAKFAST","TODAY",null,List.of(new MealRecordExtraction.Item(foodName,new BigDecimal("2"),"个"))));
+        var before = businessSnapshot();
+        var first = orchestrator.execute(USER, conversation, mealTurn("早餐两个" + foodName));
+        assertEquals(AgentRunStatus.COMPLETED,first.status());
+        assertTrue(first.content().contains("只需补充时间"));
+        assertEquals(1,count("SELECT COUNT(*) FROM agent_step WHERE run_id=? AND node='MEAL_RECORD_PENDING'",first.runId()));
+        assertEquals(before,businessSnapshot());
+        when(gateway.generateStructured(any(), eq(MealRecordExtraction.class))).thenAnswer(call -> {
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+            assertTrue(((AgentPrompt)call.getArgument(0)).systemPrompt().contains(foodName));
+            return new MealRecordExtraction(null,null,"08:30",List.of());
+        });
+        var second = orchestrator.execute(USER, conversation, mealTurn("08:30"));
+        assertEquals(AgentRunStatus.WAITING_CONFIRMATION,second.status());
+        var meal = (Map<?,?>)second.detail().draft().get("mealRecord");
+        assertEquals("BREAKFAST",meal.get("mealType"));
+        assertTrue(((List<?>)meal.get("portionNotes")).getFirst().toString().contains("1个 ≈ 50g"));
+        assertEquals(100.0,((Number)((Map<?,?>)((List<?>)meal.get("items")).getFirst()).get("amount")).doubleValue());
+        assertEquals(before,businessSnapshot());
+        long id = decide(second.runId(),true,"meal-pieces-confirm").data().createdResources().getFirst().id();
+        assertEquals(1,count("SELECT COUNT(*) FROM meal_record WHERE id=?",id));
+        assertEquals(id,decide(second.runId(),true,"meal-pieces-replay").data().createdResources().getFirst().id());
+    }
+
+    @Test void catalogSearchConfirmationRetainsPreviouslyProvidedQuantity() {
+        String generic = foodName.substring(5);
+        when(gateway.generateStructured(any(), eq(MealRecordExtraction.class))).thenReturn(
+                new MealRecordExtraction("BREAKFAST","TODAY","08:00",List.of(new MealRecordExtraction.Item(generic,new BigDecimal("100"),"g"))));
+        var first = orchestrator.execute(USER,conversation,mealTurn("记录早餐" + generic + "100克"));
+        assertTrue(first.content().contains("搜索到")); assertTrue(first.content().contains(foodName));
+        when(gateway.generateStructured(any(), eq(MealRecordExtraction.class))).thenReturn(
+                new MealRecordExtraction(null,null,null,List.of(new MealRecordExtraction.Item(foodName,null,null))));
+        var second = orchestrator.execute(USER,conversation,mealTurn(foodName));
+        assertCompletedPreview(second);
+        var meal = (Map<?,?>) second.detail().draft().get("mealRecord");
+        assertEquals(1,((List<?>)meal.get("items")).size());
+    }
+
+    @Test void pendingMealLookupIsAnchoredToCurrentUserConversationAndRequest() {
+        when(gateway.generateStructured(any(), eq(MealRecordExtraction.class))).thenReturn(parsed("TODAY",null,"100","g"));
+        orchestrator.execute(USER,conversation,request());
+        var next = transactions.start(USER,conversation,mealTurn("08:30"));
+        var run = next.run();
+        assertNotNull(previews.loadPending(USER,conversation,run.getId(),run.getRequestMessageId()));
+        assertNull(previews.loadPending(OTHER,conversation,run.getId(),run.getRequestMessageId()));
+        assertNull(previews.loadPending(USER,"different-conversation",run.getId(),run.getRequestMessageId()));
+        assertNull(previews.loadPending(USER,conversation,run.getId(),"different-message"));
+    }
+
+    @Test void failedClarificationDoesNotPublishPendingMealOrAssistantMessage() {
+        when(gateway.generateStructured(any(), eq(MealRecordExtraction.class))).thenReturn(parsed("TODAY",null,"100","g"));
+        jdbc.execute("CREATE TRIGGER meal_preview_fail_complete BEFORE UPDATE ON agent_run FOR EACH ROW BEGIN IF NEW.status='COMPLETED' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='meal clarification failure'; END IF; END");
+        assertThrows(BusinessException.class,()->orchestrator.execute(USER,conversation,request()));
+        String run = onlyRun();
+        assertEquals(0,count("SELECT COUNT(*) FROM agent_step WHERE run_id=? AND node='MEAL_RECORD_PENDING'",run));
+        assertEquals(0,count("SELECT COUNT(*) FROM agent_message WHERE run_id=? AND role='ASSISTANT'",run));
+    }
+
+    @Test void publishedPreviewStopsReusingOldPendingMeal() {
+        when(gateway.generateStructured(any(), eq(MealRecordExtraction.class))).thenReturn(parsed("TODAY",null,"100","g"));
+        orchestrator.execute(USER,conversation,request());
+        when(gateway.generateStructured(any(), eq(MealRecordExtraction.class))).thenReturn(new MealRecordExtraction(null,null,"08:00",List.of()));
+        var ready = orchestrator.execute(USER,conversation,mealTurn("08:00"));
+        assertCompletedPreview(ready);
+        var next = transactions.start(USER,conversation,mealTurn("再记一餐"));
+        assertNull(previews.loadPending(USER,conversation,next.run().getId(),next.run().getRequestMessageId()));
+    }
+
+    @Test void unrelatedAnswerStopsReusingOldPendingMeal() {
+        when(gateway.generateStructured(any(), eq(MealRecordExtraction.class))).thenReturn(parsed("TODAY",null,"100","g"));
+        orchestrator.execute(USER,conversation,request());
+        when(gateway.generateStructured(any(), eq(AgentIntentDecision.class))).thenReturn(
+                new AgentIntentDecision(AgentIntent.FITNESS_QA,false,null,QaContextRequirement.NONE));
+        when(gateway.stream(any())).thenReturn(Flux.just(new AgentModelChunk("通用营养知识")));
+        orchestrator.execute(USER,conversation,mealTurn("一个鸡蛋多少热量"));
+        var next = transactions.start(USER,conversation,mealTurn("08:30"));
+        assertNull(previews.loadPending(USER,conversation,next.run().getId(),next.run().getRequestMessageId()));
+    }
+
+    @Test void seededEggAndMilkPortionsProduceExplainedPreview() {
+        when(gateway.generateStructured(any(), eq(MealRecordExtraction.class))).thenReturn(
+                new MealRecordExtraction("BREAKFAST","TODAY","08:00",List.of(
+                        new MealRecordExtraction.Item("鸡蛋",new BigDecimal("2"),"个"),
+                        new MealRecordExtraction.Item("低脂牛奶",BigDecimal.ONE,"杯"))));
+        var before = businessSnapshot();
+        var result = previews.prepare("早餐两个鸡蛋和一杯低脂牛奶",DATE,ZONE,SUBMITTED);
+        var draft = ((MealRecordPreviewService.Ready)result).draft();
+        assertEquals(0,new BigDecimal("100").compareTo(draft.items().getFirst().amount()));
+        assertEquals(0,new BigDecimal("250").compareTo(draft.items().getLast().amount()));
+        assertEquals("ml",draft.items().getLast().unit());
+        assertEquals(2,draft.portionNotes().size());
+        assertEquals(before,businessSnapshot());
+    }
+
+    private SendMessageRequest mealTurn(String content) {
+        return new SendMessageRequest(content,UUID.randomUUID().toString(),new SendMessageRequest.MessageContext("2026-11-23","Asia/Shanghai"));
     }
 
     @Test void v26MealPlanMigrationWasApplied() {
@@ -639,6 +743,196 @@ class MealRecordPreviewIntegrationTests {
         assertNoJointResources(runId);
     }
 
+    @Test void workoutRevisionClarifiesAcrossRunsThenConfirmsAndActivatesNewPlan() {
+        var fixture = workoutAdjustmentFixture();
+        var original = workouts.getPlan(USER, fixture.planId());
+        int from = original.days().getFirst().dayOfWeek();
+        int to = from == 7 ? 1 : from + 1;
+        when(gateway.generateStructured(any(), eq(WorkoutRevisionResolver.Patch.class))).thenAnswer(call -> {
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive(), "模型抽取不能持有事务");
+            return new WorkoutRevisionResolver.Patch(WorkoutRevisionResolver.Action.MOVE_DAY, from, null, List.of());
+        });
+        String first = executeRevision(fixture.planId(), original.version(), "原训练日没空");
+        assertEquals(AgentRunStatus.COMPLETED, runs.getDetail(USER, first).status());
+        assertEquals(1, count("SELECT COUNT(*) FROM agent_workout_task_snapshot WHERE source_run_id=?", first));
+        assertNoJointResources(first);
+        assertEquals(1, Collections.frequency(revisionEventNames, "token"));
+        assertTrue(revisionEventNames.indexOf("token") < revisionEventNames.indexOf("done"));
+        var clarification = revisionEventPayloads.stream().filter(AgentRunEventSink.Token.class::isInstance)
+                .map(AgentRunEventSink.Token.class::cast).findFirst().orElseThrow();
+        assertEquals("你希望把这次训练移到星期几？", clarification.content());
+        assertEquals(clarification.content(), jdbc.queryForObject(
+                "SELECT content FROM agent_message WHERE run_id=? AND role='ASSISTANT'", String.class, first));
+        assertEquals(new SendMessageRequest.WorkoutRevisionRef(fixture.planId(), original.version()),
+                conversations.getOwnedConversation(USER, conversation).workoutRevision());
+
+        when(gateway.generateStructured(any(), eq(WorkoutRevisionResolver.Patch.class))).thenAnswer(call -> {
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+            AgentPrompt prompt = call.getArgument(0);
+            assertTrue(prompt.userMessage().contains("pending"));
+            return new WorkoutRevisionResolver.Patch(WorkoutRevisionResolver.Action.MOVE_DAY, null, to, List.of());
+        });
+        // 历史会话重进后，即使客户端漏带引用，也应从已提交状态继续，不能重新询问目标。
+        String second = executeRevision(fixture.planId(), original.version(), "移到下一天", false);
+        verify(gateway, never()).generateStructured(any(), eq(AgentIntentDecision.class));
+        var detail = runs.getDetail(USER, second);
+        assertEquals(AgentRunStatus.WAITING_CONFIRMATION, detail.status(), detail.errorCode());
+        var tree = JsonMapper.builder().build().valueToTree(detail.draft());
+        assertEquals(from, tree.get("revision").get("beforeDayOfWeek").asInt());
+        assertEquals(to, tree.get("revision").get("afterDayOfWeek").asInt());
+        assertEquals(to, tree.get("workoutPlan").get("days").get(0).get("dayOfWeek").asInt());
+        assertNoJointResources(second);
+        var confirmed = decideWorkoutAdjustment(second, "revision-accept");
+        assertEquals(AgentRunStatus.CONFIRMED, confirmed.data().status());
+        assertEquals(confirmed, decideWorkoutAdjustment(second, "revision-accept"));
+        assertEquals(1, count("SELECT COUNT(*) FROM workout_plan WHERE confirmed_run_id=?", second));
+        long savedId = confirmed.data().createdResources().getFirst().id();
+        var saved = workouts.getPlan(USER, savedId);
+        assertEquals("DRAFT", saved.status());
+        assertEquals(to, saved.days().getFirst().dayOfWeek());
+        assertEquals(original.days().getFirst().exercises().getFirst().sets(), saved.days().getFirst().exercises().getFirst().sets());
+        assertEquals(from, workouts.getPlan(USER, fixture.planId()).days().getFirst().dayOfWeek());
+        assertEquals("ACTIVE", workouts.getPlan(USER, fixture.planId()).status());
+        workouts.activatePlan(USER, savedId);
+        assertEquals("PAUSED", workouts.getPlan(USER, fixture.planId()).status());
+        assertEquals("ACTIVE", workouts.getPlan(USER, savedId).status());
+    }
+
+    @Test void workoutRevisionConfirmationRejectsNewSourceVersionWithoutCreatingResource() {
+        var fixture = workoutAdjustmentFixture();
+        var original = workouts.getPlan(USER, fixture.planId());
+        int from = original.days().getFirst().dayOfWeek();
+        when(gateway.generateStructured(any(), eq(WorkoutRevisionResolver.Patch.class))).thenReturn(
+                new WorkoutRevisionResolver.Patch(WorkoutRevisionResolver.Action.MOVE_DAY, from, from == 7 ? 1 : from + 1, List.of()));
+        String run = executeRevision(fixture.planId(), original.version(), "移动训练日");
+        assertEquals(AgentRunStatus.WAITING_CONFIRMATION, runs.getDetail(USER, run).status());
+        jdbc.update("UPDATE workout_plan SET version=version+1 WHERE id=?", fixture.planId());
+        var error = assertThrows(BusinessException.class, () -> decideWorkoutAdjustment(run, "revision-stale"));
+        assertEquals("AGENT_CONFIRMATION_CONDITIONS_CHANGED", error.getCode());
+        assertNoJointResources(run);
+    }
+
+    @Test void workoutRevisionCannotReadAnotherMembersPlan() {
+        var fixture = workoutAdjustmentFixture();
+        jdbc.update("UPDATE workout_plan SET user_id=? WHERE id=?", OTHER, fixture.planId());
+        String run = executeRevision(fixture.planId(), 1, "移动训练日");
+        assertEquals(AgentRunStatus.FAILED, runs.getDetail(USER, run).status());
+        assertEquals("PLAN_NOT_FOUND", runs.getDetail(USER, run).errorCode());
+        assertNoJointResources(run);
+        verifyNoInteractions(gateway);
+    }
+
+    private String executeRevision(long planId, int version, String content) {
+        return executeRevision(planId, version, content, true);
+    }
+    private String executeRevision(long planId, int version, String content, boolean includeRef) {
+        var context = new SendMessageRequest.MessageContext(DATE.toString(), ZONE.getId(), null,
+                includeRef ? new SendMessageRequest.WorkoutRevisionRef(planId, version) : null);
+        var started = transactions.start(USER, conversation, new SendMessageRequest(content, UUID.randomUUID().toString(), context));
+        String runId = started.run().getId();
+        revisionEventNames.clear(); revisionEventPayloads.clear();
+        worker.execute(USER, runId, (name, data) -> { revisionEventNames.add(name); revisionEventPayloads.add(data); }, () -> {});
+        return runId;
+    }
+
+    @ParameterizedTest @ValueSource(strings={"CONTEXT_NOT_READY", "EXERCISES_REJECTED"})
+    void revisionRecheckExplainsFailureInStreamAndSavedRun(String status) {
+        var fixture = workoutAdjustmentFixture();
+        var original = workouts.getPlan(USER, fixture.planId());
+        int from = original.days().getFirst().dayOfWeek();
+        when(gateway.generateStructured(any(), eq(WorkoutRevisionResolver.Patch.class))).thenReturn(
+                new WorkoutRevisionResolver.Patch(WorkoutRevisionResolver.Action.MOVE_DAY, from,
+                        from == 7 ? 1 : from + 1, List.of()));
+        String reason = status.equals("CONTEXT_NOT_READY")
+                ? "请先配置可用器械及数量，或明确本次只做徒手训练。" : "可用器械数量不足：哑铃，需要 2，可用 1";
+        var rejected = new WorkoutExerciseRecheckResult(WorkoutExerciseRecheckResult.Status.valueOf(status),
+                List.of(fixture.exerciseId()), List.of(),
+                List.of(new WorkoutCandidateSelection.ExcludedExercise(fixture.exerciseId(),
+                        status.equals("CONTEXT_NOT_READY") ? "CONTEXT_NEEDS_CLARIFICATION" : "EQUIPMENT_NOT_USABLE", reason)),
+                reason);
+        WorkoutExerciseCandidateLoader candidateMock = AopTestUtils.getUltimateTargetObject(workoutCandidates);
+        when(candidateMock.recheckByIds(any(), any(), eq(List.of(fixture.exerciseId())))).thenReturn(rejected);
+        String run = executeRevision(fixture.planId(), original.version(), "把训练日移到下一天");
+        var detail = runs.getDetail(USER, run);
+        assertEquals(AgentRunStatus.FAILED, detail.status());
+        assertEquals("WORKOUT_REVISION_UNAVAILABLE", detail.errorCode());
+        assertTrue(detail.errorMessage().contains(reason));
+        var failure = revisionEventPayloads.stream().filter(AgentRunEventSink.Failure.class::isInstance)
+                .map(AgentRunEventSink.Failure.class::cast).findFirst().orElseThrow();
+        assertEquals(detail.errorMessage(), failure.message());
+        assertFalse(revisionEventNames.contains("plan_preview"));
+        assertEquals(0, count("SELECT COUNT(*) FROM workout_plan WHERE confirmed_run_id=?", run));
+    }
+
+    @Test void revisionClarificationRollbackNeverPublishesTextOrState() {
+        var fixture = workoutAdjustmentFixture();
+        var original = workouts.getPlan(USER, fixture.planId());
+        when(gateway.generateStructured(any(), eq(WorkoutRevisionResolver.Patch.class))).thenReturn(
+                new WorkoutRevisionResolver.Patch(WorkoutRevisionResolver.Action.MOVE_DAY,
+                        original.days().getFirst().dayOfWeek(), null, List.of()));
+        jdbc.execute("CREATE TRIGGER meal_preview_fail_complete BEFORE UPDATE ON agent_run FOR EACH ROW BEGIN IF NEW.status='COMPLETED' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='revision completion failure'; END IF; END");
+        String run = executeRevision(fixture.planId(), original.version(), "原训练日没空");
+        assertEquals(AgentRunStatus.FAILED, runs.getDetail(USER, run).status());
+        assertFalse(revisionEventNames.contains("token"));
+        assertFalse(revisionEventNames.contains("done"));
+        assertTrue(revisionEventNames.contains("error"));
+        assertEquals(0, count("SELECT COUNT(*) FROM agent_message WHERE run_id=? AND role='ASSISTANT'", run));
+        assertEquals(0, count("SELECT COUNT(*) FROM agent_workout_task_snapshot WHERE source_run_id=?", run));
+    }
+
+    @Test void dismissedRevisionDoesNotResumeOrMergeOldWeekdayAndCanStartAgain() {
+        var fixture = workoutAdjustmentFixture();
+        var original = workouts.getPlan(USER, fixture.planId());
+        int from = original.days().getFirst().dayOfWeek();
+        when(gateway.generateStructured(any(), eq(WorkoutRevisionResolver.Patch.class))).thenReturn(
+                new WorkoutRevisionResolver.Patch(WorkoutRevisionResolver.Action.MOVE_DAY, from, null, List.of()));
+        executeRevision(fixture.planId(), original.version(), "原训练日没空");
+        var error = assertThrows(BusinessException.class, () -> conversations.dismissWorkoutRevision(OTHER, conversation));
+        assertEquals("RESOURCE_NOT_FOUND", error.getCode());
+        assertNotNull(conversations.getOwnedConversation(USER, conversation).workoutRevision());
+        conversations.dismissWorkoutRevision(USER, conversation);
+        conversations.dismissWorkoutRevision(USER, conversation); // 幂等退出
+        assertNull(conversations.getOwnedConversation(USER, conversation).workoutRevision());
+
+        when(gateway.generateStructured(any(), eq(AgentIntentDecision.class))).thenAnswer(call -> {
+            AgentPrompt prompt = call.getArgument(0);
+            assertFalse(prompt.systemPrompt().contains("WORKOUT_PLAN_REVISION"));
+            assertFalse(prompt.systemPrompt().contains("revisionTask"));
+            return new AgentIntentDecision(AgentIntent.FITNESS_QA, false, null, QaContextRequirement.NONE);
+        });
+        when(gateway.stream(any())).thenReturn(Flux.just(new AgentModelChunk("普通回答")));
+        String ordinary = executeRevision(fixture.planId(), original.version(), "训练前吃什么", false);
+        assertEquals(AgentRunStatus.COMPLETED, runs.getDetail(USER, ordinary).status());
+        verify(gateway).generateStructured(any(), eq(AgentIntentDecision.class));
+        assertNull(conversations.getOwnedConversation(USER, conversation).workoutRevision());
+
+        when(gateway.generateStructured(any(), eq(WorkoutRevisionResolver.Patch.class))).thenReturn(
+                new WorkoutRevisionResolver.Patch(WorkoutRevisionResolver.Action.MOVE_DAY, null, from == 7 ? 1 : from + 1, List.of()));
+        executeRevision(fixture.planId(), original.version(), "新修订：移到下一天");
+        var token = revisionEventPayloads.stream().filter(AgentRunEventSink.Token.class::isInstance)
+                .map(AgentRunEventSink.Token.class::cast).findFirst().orElseThrow();
+        assertEquals("你希望移动原计划中星期几的训练？", token.content());
+        assertNotNull(conversations.getOwnedConversation(USER, conversation).workoutRevision());
+    }
+
+    @Test void revisionContextIsHiddenForArchivedAndOtherMembersAndExitRejectsRunningRun() {
+        var fixture = workoutAdjustmentFixture();
+        var original = workouts.getPlan(USER, fixture.planId());
+        when(gateway.generateStructured(any(), eq(WorkoutRevisionResolver.Patch.class))).thenReturn(
+                new WorkoutRevisionResolver.Patch(WorkoutRevisionResolver.Action.MOVE_DAY,
+                        original.days().getFirst().dayOfWeek(), null, List.of()));
+        executeRevision(fixture.planId(), original.version(), "原训练日没空");
+        assertThrows(BusinessException.class, () -> conversations.getOwnedConversation(OTHER, conversation));
+        conversations.updateStatus(USER, conversation, AgentConversationStatus.ARCHIVED);
+        assertNull(conversations.getOwnedConversation(USER, conversation).workoutRevision());
+        conversations.updateStatus(USER, conversation, AgentConversationStatus.ACTIVE);
+        assertNotNull(conversations.getOwnedConversation(USER, conversation).workoutRevision());
+        transactions.start(USER, conversation, new SendMessageRequest("周五", UUID.randomUUID().toString(),
+                new SendMessageRequest.MessageContext(DATE.toString(), ZONE.getId())));
+        var busy = assertThrows(BusinessException.class, () -> conversations.dismissWorkoutRevision(USER, conversation));
+        assertEquals("AGENT_CONVERSATION_BUSY", busy.getCode());
+    }
+
     @Test void workoutAdjustmentShowsDiffThenCreatesExactlyOneDraftWithoutTouchingOriginalPlan() {
         var fixture = workoutAdjustmentFixture();
         String runId = prepareWorkoutAdjustment(fixture);
@@ -1063,13 +1357,13 @@ class MealRecordPreviewIntegrationTests {
     @Configuration(proxyBeanMethods = false)
     @EnableTransactionManagement
     @MapperScan(basePackageClasses = {AgentMessageMapper.class, FoodMapper.class, WorkoutPlanMapper.class, AllergenMapper.class, ExerciseMapper.class})
-    @Import({AgentMessageService.class, AgentRunService.class, AgentRunTransactionService.class,
+    @Import({AgentConversationService.class, AgentMessageService.class, AgentRunService.class, AgentRunTransactionService.class,
             AgentMessageRequestFingerprint.class, AgentRunOrchestrator.class, ExercisePreferencePreviewService.class, KnowledgeRetriever.class, AgentConversationHistoryLoader.class,
             AgentHistoryWindowPolicy.class, AgentIntentClassifier.class, AgentIntentPromptBuilder.class, AgentPromptBuilder.class,
             AgentTaskSnapshotCodec.class, AgentTaskService.class, AgentExecutionGuard.class, AgentTaskRunner.class,
             AgentToolCallService.class, WorkoutTaskStateStore.class, MealRecordPreviewService.class, FoodCatalogService.class, NutritionService.class,
             AgentTaskWorker.class, AgentConfirmationService.class, AgentConfirmationIdempotencyService.class,
-            ConfirmationRequestFingerprint.class, MealPlanService.class, AgentMealPlanDraftService.class, WorkoutService.class, WorkoutAdjustmentService.class})
+            ConfirmationRequestFingerprint.class, MealPlanService.class, AgentMealPlanDraftService.class, WorkoutService.class, WorkoutAdjustmentService.class, WorkoutPlanRevisionService.class, WorkoutRevisionResolver.class, com.jaxon.smart_gym.profile.internal.service.AvoidedExerciseService.class})
     static class Config {
         @Bean DataSource dataSource() { return new DriverManagerDataSource(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword()); }
         @Bean(initMethod = "migrate") Flyway flyway(DataSource source) { return Flyway.configure().dataSource(source).load(); }
@@ -1084,6 +1378,7 @@ class MealRecordPreviewIntegrationTests {
         @Bean PlatformTransactionManager transactionManager(DataSource source) { return new DataSourceTransactionManager(source); }
         @Bean JdbcTemplate jdbcTemplate(DataSource source) { return new JdbcTemplate(source); }
         @Bean JsonMapper jsonMapper() { return JsonMapper.builder().build(); }
+        @Bean com.jaxon.smart_gym.media.internal.MediaAssetService media() { return mock(com.jaxon.smart_gym.media.internal.MediaAssetService.class); }
         @Bean Clock agentTaskClock() { return Clock.systemUTC(); }
         @Bean(destroyMethod = "shutdownNow") ScheduledExecutorService agentLeaseTimer() { return Executors.newSingleThreadScheduledExecutor(); }
         @Bean AgentModelGateway gateway() { return mock(AgentModelGateway.class); }

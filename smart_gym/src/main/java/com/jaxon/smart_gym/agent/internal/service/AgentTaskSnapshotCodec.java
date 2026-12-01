@@ -104,8 +104,12 @@ public class AgentTaskSnapshotCodec {
                     new SendMessageRequest.MessageContext(
                             snapshot.effectiveDate(),
                             snapshot.effectiveTimezone(),
-                            originalContext == null ? null
-                                    : originalContext.workoutAdjustment()));
+                            originalContext == null
+                                    ? null
+                                    : originalContext.workoutAdjustment(),
+                            originalContext == null
+                                    ? null
+                                    : originalContext.workoutRevision()));
         } catch (RuntimeException error) {
             BusinessException response = new BusinessException(
                     "AGENT_TASK_PAYLOAD_INVALID",

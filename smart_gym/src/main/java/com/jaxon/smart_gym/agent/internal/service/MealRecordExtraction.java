@@ -7,7 +7,12 @@ public record MealRecordExtraction(
         String mealType,
         String dateText,
         String timeText,
-        List<Item> items) {
+        List<Item> items,
+        Boolean startNewMeal) {
+
+    public MealRecordExtraction(String mealType, String dateText, String timeText, List<Item> items) {
+        this(mealType, dateText, timeText, items, false);
+    }
 
     public record Item(
             String foodName,

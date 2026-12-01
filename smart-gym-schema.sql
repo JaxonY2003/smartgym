@@ -692,6 +692,7 @@ CREATE TABLE IF NOT EXISTS prompt_version (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Prompt 版本';
 
 CREATE TABLE IF NOT EXISTS agent_conversation (
+    workout_revision_dismissed_version BIGINT NOT NULL DEFAULT 0 COMMENT '用户已退出的训练计划修订快照版本上限',
     id VARCHAR(64) NOT NULL,
     user_id BIGINT UNSIGNED NOT NULL,
     title VARCHAR(255) NULL,
@@ -803,6 +804,7 @@ CREATE TABLE IF NOT EXISTS agent_feedback (
     comment VARCHAR(2000) NULL,
     created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     PRIMARY KEY (id),
+    CONSTRAINT ck_agent_feedback_rating CHECK (rating BETWEEN 1 AND 5),
     UNIQUE KEY uk_agent_feedback_user_message (user_id, message_id),
     CONSTRAINT fk_agent_feedback_user FOREIGN KEY (user_id) REFERENCES sys_user (id),
     CONSTRAINT fk_agent_feedback_conversation FOREIGN KEY (conversation_id) REFERENCES agent_conversation (id),
@@ -916,3 +918,124 @@ WHERE NOT EXISTS (SELECT 1 FROM allergen WHERE code = 'WHEAT');
 INSERT INTO allergen (code, name)
 SELECT 'TREE_NUT', '坚果'
 WHERE NOT EXISTS (SELECT 1 FROM allergen WHERE code = 'TREE_NUT');
+
+
+-- V33: workout plan revision lifecycle
+-- Revision lineage and audit; preserve all existing plan/session identifiers.
+ALTER TABLE workout_plan
+    ADD COLUMN revision_parent_plan_id BIGINT UNSIGNED NULL,
+    ADD COLUMN revision_root_plan_id BIGINT UNSIGNED NULL,
+    ADD COLUMN superseded_by_plan_id BIGINT UNSIGNED NULL,
+    ADD COLUMN first_activated_at DATETIME(3) NULL,
+    ADD KEY idx_plan_revision_root (user_id, revision_root_plan_id),
+    ADD KEY idx_plan_history (user_id, superseded_by_plan_id);
+
+UPDATE workout_plan p
+LEFT JOIN (SELECT plan_id, MIN(started_at) started_at FROM workout_session GROUP BY plan_id) s
+    ON s.plan_id=p.id
+SET p.first_activated_at=COALESCE(s.started_at,p.updated_at,p.created_at)
+WHERE p.status IN ('ACTIVE','PAUSED','COMPLETED') OR s.plan_id IS NOT NULL;
+
+-- Only server-saved revision metadata establishes lineage; never infer from names.
+UPDATE workout_plan p
+JOIN agent_run r ON r.id=p.confirmed_run_id AND r.user_id=p.user_id AND r.status='CONFIRMED'
+JOIN workout_plan b ON b.id=CAST(JSON_UNQUOTE(JSON_EXTRACT(r.draft_json,'$.revision.basePlanId')) AS UNSIGNED)
+    AND b.user_id=p.user_id AND b.id<>p.id
+SET p.revision_parent_plan_id=b.id
+WHERE JSON_TYPE(JSON_EXTRACT(r.draft_json,'$.revision.basePlanId'))='INTEGER';
+
+UPDATE workout_plan SET revision_root_plan_id=id WHERE revision_parent_plan_id IS NULL;
+UPDATE workout_plan p
+JOIN (
+    WITH RECURSIVE lineage AS (
+        SELECT id, id AS root_id FROM workout_plan WHERE revision_parent_plan_id IS NULL
+        UNION ALL
+        SELECT p.id, l.root_id FROM workout_plan p JOIN lineage l ON p.revision_parent_plan_id=l.id
+    ) SELECT id,root_id FROM lineage
+) roots ON roots.id=p.id
+SET p.revision_root_plan_id=roots.root_id;
+
+-- Old flow created unused draft copies: retain their ancestors in history.
+UPDATE workout_plan b
+JOIN (
+    SELECT revision_parent_plan_id AS base_id, MAX(id) AS replacement_id
+    FROM workout_plan WHERE status='DRAFT' AND deleted_at IS NULL
+      AND revision_parent_plan_id IS NOT NULL AND first_activated_at IS NULL
+    GROUP BY revision_parent_plan_id
+) child ON child.base_id=b.id
+SET b.superseded_by_plan_id=child.replacement_id
+WHERE b.status='DRAFT' AND b.deleted_at IS NULL AND b.first_activated_at IS NULL;
+
+-- Reconcile already-activated legacy revisions using the same family rule as activation.
+UPDATE workout_plan old_plan
+JOIN (
+    SELECT revision_root_plan_id AS root_id, MAX(id) AS replacement_id
+    FROM workout_plan
+    WHERE status='ACTIVE' AND deleted_at IS NULL
+      AND revision_parent_plan_id IS NOT NULL AND revision_root_plan_id IS NOT NULL
+    GROUP BY revision_root_plan_id
+) latest ON latest.root_id=old_plan.revision_root_plan_id
+JOIN workout_plan active_revision ON active_revision.id=latest.replacement_id
+SET old_plan.superseded_by_plan_id=latest.replacement_id,
+    old_plan.status=IF(old_plan.status='ACTIVE','PAUSED',old_plan.status),
+    old_plan.version=old_plan.version+1
+WHERE old_plan.id<>latest.replacement_id AND old_plan.deleted_at IS NULL
+  AND (old_plan.status IN ('ACTIVE','PAUSED')
+       OR old_plan.id=active_revision.revision_parent_plan_id
+       OR old_plan.superseded_by_plan_id IS NOT NULL);
+
+CREATE TABLE workout_plan_revision_history (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT UNSIGNED NOT NULL,
+    run_id VARCHAR(64) NOT NULL,
+    base_plan_id BIGINT UNSIGNED NOT NULL,
+    result_plan_id BIGINT UNSIGNED NOT NULL,
+    save_mode VARCHAR(32) NOT NULL,
+    before_json JSON NOT NULL,
+    after_json JSON NOT NULL,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    UNIQUE KEY uk_plan_revision_run (run_id),
+    KEY idx_plan_revision_history (user_id, base_plan_id, created_at)
+);
+
+
+-- V34: 器械封面与图片资源
+-- 文件先登记为 UPLOADING，再执行对象存储操作，保证异常退出后仍可回收。
+CREATE TABLE media_asset (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    bucket VARCHAR(63) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    object_key VARCHAR(512) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    original_filename VARCHAR(255) NOT NULL,
+    content_type VARCHAR(32) NOT NULL,
+    size_bytes BIGINT UNSIGNED NOT NULL,
+    width INT UNSIGNED NOT NULL,
+    height INT UNSIGNED NOT NULL,
+    purpose VARCHAR(32) NOT NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'UPLOADING',
+    uploaded_by BIGINT UNSIGNED NOT NULL,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    deleted_at DATETIME(3) NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_media_object (bucket, object_key),
+    KEY idx_media_cleanup (status, created_at),
+    CONSTRAINT fk_media_uploader FOREIGN KEY (uploaded_by) REFERENCES sys_user (id),
+    CONSTRAINT chk_media_status CHECK (status IN ('UPLOADING','READY','DELETE_PENDING','DELETED')),
+    CONSTRAINT chk_media_dimensions CHECK (width > 0 AND height > 0 AND size_bytes > 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='目录图片资源';
+
+ALTER TABLE equipment
+    ADD COLUMN cover_asset_id BIGINT UNSIGNED NULL COMMENT '器械类型封面',
+    ADD KEY idx_equipment_cover (cover_asset_id),
+    ADD CONSTRAINT fk_equipment_cover FOREIGN KEY (cover_asset_id) REFERENCES media_asset (id);
+
+-- V35: 动作和食物封面图片
+-- 动作与食物共用目录图片资源表，原动作 thumbnail_url 保留兼容已有外部图片。
+ALTER TABLE exercise
+    ADD COLUMN cover_asset_id BIGINT UNSIGNED NULL COMMENT '动作封面',
+    ADD KEY idx_exercise_cover (cover_asset_id),
+    ADD CONSTRAINT fk_exercise_cover FOREIGN KEY (cover_asset_id) REFERENCES media_asset (id);
+
+ALTER TABLE food
+    ADD COLUMN cover_asset_id BIGINT UNSIGNED NULL COMMENT '食物封面',
+    ADD KEY idx_food_cover (cover_asset_id),
+    ADD CONSTRAINT fk_food_cover FOREIGN KEY (cover_asset_id) REFERENCES media_asset (id);

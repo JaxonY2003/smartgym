@@ -30,18 +30,42 @@ public class AgentMessageRequestFingerprint {
         String date = context == null ? null : context.date();
         String timezone = context == null ? null : context.timezone();
 
-        var adjustment = context == null ? null : context.workoutAdjustment();
+        var adjustment = context == null
+                ? null
+                : context.workoutAdjustment();
 
-        String[] fields = adjustment == null
-                ? new String[] {
-                        "agent-message-v1", request.content(), date, timezone
-                }
-                : new String[] {
-                        "agent-message-workout-adjustment-v1",
-                        request.content(), date, timezone,
-                        adjustment.sessionId().toString(),
-                        adjustment.feedbackId().toString()
-                };
+        var revision = context == null
+                ? null
+                : context.workoutRevision();
+
+        String[] fields;
+
+        if (revision != null) {
+            fields = new String[] {
+                    "agent-message-workout-revision-v1",
+                    request.content(),
+                    date,
+                    timezone,
+                    revision.planId().toString(),
+                    revision.planVersion().toString()
+            };
+        } else if (adjustment != null) {
+            fields = new String[] {
+                    "agent-message-workout-adjustment-v1",
+                    request.content(),
+                    date,
+                    timezone,
+                    adjustment.sessionId().toString(),
+                    adjustment.feedbackId().toString()
+            };
+        } else {
+            fields = new String[] {
+                    "agent-message-v1",
+                    request.content(),
+                    date,
+                    timezone
+            };
+        }
 
         byte[] canonicalRequest = jsonMapper.writeValueAsBytes(fields);
 
@@ -100,6 +124,19 @@ public class AgentMessageRequestFingerprint {
         } catch (DateTimeException exception) {
             throw invalidRequest(
                     "context.date 或 context.timezone 格式不正确");
+        }
+
+        var revision = context.workoutRevision();
+
+        if (revision != null
+                && (revision.planId() == null || revision.planId() <= 0
+                        || revision.planVersion() == null
+                        || revision.planVersion() <= 0)) {
+            throw invalidRequest("计划 ID 和版本必须大于 0");
+        }
+
+        if (context.workoutAdjustment() != null && revision != null) {
+            throw invalidRequest("训练反馈调整和计划修订不能同时提交");
         }
     }
 

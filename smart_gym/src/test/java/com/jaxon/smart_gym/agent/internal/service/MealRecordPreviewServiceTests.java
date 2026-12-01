@@ -32,7 +32,7 @@ class MealRecordPreviewServiceTests {
     private final AgentModelGateway gateway = mock(AgentModelGateway.class);
     private final FoodCatalogService foods = mock(FoodCatalogService.class);
     private final NutritionService nutrition = mock(NutritionService.class);
-    private final MealRecordPreviewService service = new MealRecordPreviewService(gateway, foods, nutrition);
+    private final MealRecordPreviewService service = new MealRecordPreviewService(gateway, foods, nutrition, mock(com.jaxon.smart_gym.agent.internal.mapper.AgentStepMapper.class), tools.jackson.databind.json.JsonMapper.builder().build());
 
     @BeforeEach void setUp() {
         extracted(extraction("BREAKFAST", "TODAY", "08:00", item("鸡蛋", "100", "g")));
@@ -134,10 +134,10 @@ class MealRecordPreviewServiceTests {
         verifyNoInteractions(foods, nutrition);
     }
 
-    @ParameterizedTest @NullAndEmptySource @ValueSource(strings = {"个", "杯", "碗", "kg", "克", "l"})
+    @ParameterizedTest @NullAndEmptySource @ValueSource(strings = {"kg", "克", "l"})
     void doesNotGuessConversionsForUnsupportedUnits(String unit) {
         extracted(extraction("BREAKFAST", "TODAY", "08:00", item("鸡蛋", "1", unit)));
-        assertTrue(reply().contains("克或毫升")); verifyNoInteractions(foods, nutrition);
+        assertTrue(reply().contains("请补充")); verifyNoInteractions(foods, nutrition);
     }
 
     @ParameterizedTest @NullSource @ValueSource(strings = {"0", "-1", "0.0009", "5000.001", "100000000000000000000", "1.0001"})
@@ -194,6 +194,52 @@ class MealRecordPreviewServiceTests {
         var error = new BusinessException("AGENT_MODEL_TIMEOUT", "模型超时", HttpStatus.GATEWAY_TIMEOUT);
         when(gateway.generateStructured(any(), eq(MealRecordExtraction.class))).thenThrow(error);
         assertSame(error, assertThrows(BusinessException.class, this::reply)); verifyNoInteractions(foods, nutrition);
+    }
+
+    @Test void naturalPortionIsLookedUpAndExplainedInsteadOfAskingForGrams() {
+        extracted(extraction("BREAKFAST", "TODAY", "08:00", item("鸡蛋", "2", "个")));
+        when(foods.convertPortion(71L, new BigDecimal("2"), "个")).thenReturn(
+                new FoodCatalogService.PortionConversion(new BigDecimal("100"), "g", "1个", new BigDecimal("50"), BigDecimal.ONE));
+        var result = (MealRecordPreviewService.Ready) service.prepare(CONTENT, DATE, ZONE, SUBMITTED);
+        assertEquals(new BigDecimal("100"), capturedRequest().items().getFirst().amount());
+        assertTrue(result.draft().portionNotes().getFirst().contains("1个 ≈ 50g"));
+        verify(nutrition, never()).createMealRecord(anyLong(), any());
+    }
+
+    @Test void unsupportedPortionAsksOnlyForMissingItemAndKeepsState() {
+        extracted(extraction("BREAKFAST", "TODAY", "08:00", item("鸡蛋", "2", "个")));
+        var result = (MealRecordPreviewService.NeedsClarification) service.prepare(CONTENT, DATE, ZONE, SUBMITTED);
+        assertTrue(result.message().contains("唯一份量"));
+        assertEquals("鸡蛋", result.pending().extraction().items().getFirst().foodName());
+        verifyNoInteractions(nutrition);
+    }
+
+    @Test void partialTimeReplyRetainsMealAndFoodsAndAnchorsOriginalDate() {
+        extracted(extraction("BREAKFAST", "TODAY", null, item("鸡蛋", "100", "g")));
+        var missing = (MealRecordPreviewService.NeedsClarification) service.prepare(CONTENT, DATE, ZONE, SUBMITTED);
+        extracted(new MealRecordExtraction(null, null, "08:00", List.of()));
+        service.prepare("08:00", DATE.plusDays(1), ZONE, SUBMITTED.plusSeconds(86400), missing.pending());
+        assertEquals("BREAKFAST", capturedRequest().mealType());
+        assertEquals(DATE, capturedRequest().eatenAt().toLocalDate());
+    }
+
+    @Test void correctingOneAmountPreservesOtherItems() {
+        var pending = new MealRecordPreviewService.Pending(new MealRecordExtraction("BREAKFAST", DATE.toString(), "08:00",
+                List.of(item("鸡蛋", "100", "g"), item("牛奶", "1", "杯"))));
+        extracted(new MealRecordExtraction(null,null,null,List.of(item("牛奶", "300", "ml"))));
+        service.prepare("300ml", DATE, ZONE, SUBMITTED, pending);
+        var items = capturedRequest().items();
+        assertEquals(2, items.size()); assertEquals("ml", items.getLast().unit());
+        assertEquals(new BigDecimal("300"), items.getLast().amount());
+    }
+
+    @Test void explicitNewMealDoesNotReusePreviousTimeOrFood() {
+        var pending = new MealRecordPreviewService.Pending(extraction("BREAKFAST", "2026-11-22", "08:00", item("鸡蛋", "100", "g")));
+        extracted(new MealRecordExtraction("LUNCH", "TODAY", null, List.of(item("牛奶", "300", "ml")), true));
+        var missing = (MealRecordPreviewService.NeedsClarification) service.prepare("重新记录午餐牛奶300ml", DATE, ZONE, SUBMITTED, pending);
+        assertNull(missing.pending().extraction().timeText());
+        assertEquals(1, missing.pending().extraction().items().size());
+        assertEquals("牛奶", missing.pending().extraction().items().getFirst().foodName());
     }
 
     private void extracted(MealRecordExtraction value) { when(gateway.generateStructured(any(), eq(MealRecordExtraction.class))).thenReturn(value); }

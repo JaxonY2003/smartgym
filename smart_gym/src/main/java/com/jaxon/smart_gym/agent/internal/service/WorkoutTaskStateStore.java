@@ -15,6 +15,8 @@ import com.jaxon.smart_gym.agent.internal.domain.AgentStepStatus;
 import com.jaxon.smart_gym.agent.internal.entity.AgentMessage;
 import com.jaxon.smart_gym.agent.internal.entity.AgentWorkoutTaskSnapshot;
 import com.jaxon.smart_gym.agent.internal.mapper.AgentWorkoutTaskSnapshotMapper;
+import com.jaxon.smart_gym.agent.internal.mapper.AgentConversationMapper;
+import com.jaxon.smart_gym.agent.internal.dto.SendMessageRequest.WorkoutRevisionRef;
 import com.jaxon.smart_gym.agent.internal.model.WorkoutTaskState;
 import com.jaxon.smart_gym.agent.internal.model.WorkoutTaskState.Context;
 import com.jaxon.smart_gym.agent.internal.model.WorkoutTaskState.Update;
@@ -34,6 +36,7 @@ public class WorkoutTaskStateStore {
     private final AgentExecutionGuard taskGuard;
     private final AgentRunService runService;
     private final JsonMapper jsonMapper;
+    private final AgentConversationMapper conversations;
 
     /**
      * 轻量只读查询。
@@ -81,6 +84,17 @@ public class WorkoutTaskStateStore {
         }
 
         WorkoutTaskState state = decode(snapshot.getStateJson());
+        if (state.revisionTask() != null) {
+            var conversation = conversations.selectOwnedVisible(userId, conversationId);
+            long dismissed = conversation == null || conversation.getWorkoutRevisionDismissedVersion() == null
+                    ? 0 : conversation.getWorkoutRevisionDismissedVersion();
+            if (snapshot.getStateVersion() <= dismissed) {
+                // 保留快照版本用于并发校验，但不能把已退出的目标、追问或 taskId 再交给模型。
+                state = new WorkoutTaskState(state.schemaVersion(), java.util.UUID.randomUUID().toString(),
+                        WorkoutTaskState.Phase.READY, WorkoutTaskState.emptyPatch(), Map.of(),
+                        java.util.List.of(), null);
+            }
+        }
 
         return new Context(
                 userId,
@@ -214,6 +228,15 @@ public class WorkoutTaskStateStore {
                                 "publishedSequenceNo",
                                 assistantMessage.getSequenceNo())),
                 0);
+    }
+
+    public static WorkoutRevisionRef pendingRevision(
+            WorkoutTaskState state) {
+        if (state == null || state.phase() != WorkoutTaskState.Phase.COLLECTING || state.revisionTask() == null) {
+            return null;
+        }
+        return new WorkoutRevisionRef(
+                state.revisionTask().planId(), state.revisionTask().planVersion());
     }
 
     private int requireAnchor(

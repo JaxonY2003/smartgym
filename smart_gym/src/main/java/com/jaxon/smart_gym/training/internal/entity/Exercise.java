@@ -11,6 +11,7 @@ import lombok.Setter;
 @TableName("exercise")
 public class Exercise extends BaseEntity {
 
+    private Long coverAssetId;
     private String name;
     private String englishName;
     private String description;

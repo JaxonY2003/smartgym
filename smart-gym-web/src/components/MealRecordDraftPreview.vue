@@ -19,6 +19,9 @@ defineProps<{ draft: AgentMealRecordDraft }>()
         {{ item.foodNameSnapshot }} · {{ item.amount }} {{ item.unit }} · {{ item.estimatedNutrition.calories }} kcal
       </li>
     </ul>
+    <div v-if="draft.portionNotes?.length" class="portion-notes" role="region" aria-label="份量换算依据">
+      <p v-for="note in draft.portionNotes" :key="note">{{ note }}</p>
+    </div>
     <p>
       <strong>估算合计 {{ draft.totalNutrition.calories }} kcal</strong>
       · 蛋白质 {{ draft.totalNutrition.proteinG }} g
@@ -32,5 +35,6 @@ defineProps<{ draft: AgentMealRecordDraft }>()
 <style scoped>
 .meal-draft { display: grid; gap: 0.4rem; margin-block: 0.5rem; }
 .meal-draft :is(p, ul) { margin: 0; }
+.portion-notes { padding: 0.6rem; border-radius: 6px; background: var(--el-fill-color-light); color: var(--el-text-color-secondary); font-size: 0.85rem; }
 .meal-draft ul { padding-inline-start: 1.4rem; }
 </style>

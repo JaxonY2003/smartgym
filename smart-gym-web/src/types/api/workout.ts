@@ -35,6 +35,11 @@ export interface WorkoutPlanDay {
 /** 训练计划（5.1 / 5.2） */
 export interface WorkoutPlan {
   id: number
+  version: number
+  canReviseInPlace?: boolean
+  revisionParentPlanId?: number | null
+  revisionRootPlanId?: number | null
+  supersededByPlanId?: number | null
   name: string
   source: WorkoutPlanSource
   status: WorkoutPlanStatus

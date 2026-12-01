@@ -142,11 +142,13 @@ export const EQUIPMENT_CATEGORY_LABELS: Record<EquipmentCategory, string> = {
 }
 
 export const EQUIPMENT_STATUS_LABELS: Record<EquipmentStatus, string> = {
+  MAINTENANCE: '维护中',
   ACTIVE: '启用',
   INACTIVE: '停用',
 }
 
-export const EQUIPMENT_STATUS_TAG_TYPES: Record<EquipmentStatus, 'success' | 'danger'> = {
+export const EQUIPMENT_STATUS_TAG_TYPES: Record<EquipmentStatus, 'success' | 'danger' | 'warning'> = {
+  MAINTENANCE: 'warning',
   ACTIVE: 'success',
   INACTIVE: 'danger',
 }

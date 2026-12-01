@@ -8,6 +8,10 @@ spring:
         driver-class-name: com.mysql.cj.jdbc.Driver
         hikari:
             connection-init-sql: "SET time_zone = '+00:00'"
+    servlet:
+        multipart:
+            max-file-size: 5MB
+            max-request-size: 6MB
     jackson:
         time-zone: UTC
     ai:
@@ -29,6 +33,20 @@ server:
     port: 8080
 
 smartgym:
+    storage:
+        minio:
+            # 先填写凭据并创建 bucket，再启用；创建客户端时不访问远端。
+            enabled: ${MINIO_ENABLED:false}
+            endpoint: ${MINIO_ENDPOINT:http://127.0.0.1:9000}
+            access-key: ${MINIO_ACCESS_KEY:}
+            secret-key: ${MINIO_SECRET_KEY:}
+            bucket: ${MINIO_BUCKET:smartgym-catalog}
+            region: ${MINIO_REGION:us-east-1}
+            presigned-url-expiry: ${MINIO_PRESIGNED_URL_EXPIRY:15m}
+            max-upload-size: ${MINIO_MAX_UPLOAD_SIZE:5MB}
+            connect-timeout: ${MINIO_CONNECT_TIMEOUT:5s}
+            read-timeout: ${MINIO_READ_TIMEOUT:30s}
+            write-timeout: ${MINIO_WRITE_TIMEOUT:30s}
     agent:
         confirmation:
             # Enable the accepted/rejected draft HTTP endpoint; allow deployment override.

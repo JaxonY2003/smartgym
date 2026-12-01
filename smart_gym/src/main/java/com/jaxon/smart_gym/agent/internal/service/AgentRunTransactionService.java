@@ -25,6 +25,7 @@ import com.jaxon.smart_gym.agent.internal.model.AgentIntentPromptVersion;
 import com.jaxon.smart_gym.agent.internal.model.ExercisePreferenceDraft;
 import com.jaxon.smart_gym.agent.internal.model.WorkoutAdjustmentDraft;
 import com.jaxon.smart_gym.agent.internal.model.WorkoutPlanDraft;
+import com.jaxon.smart_gym.agent.internal.model.WorkoutPlanRevisionDraft;
 import com.jaxon.smart_gym.agent.internal.model.WorkoutAndMealPlanDraft;
 import com.jaxon.smart_gym.agent.internal.model.WorkoutMealLink;
 import com.jaxon.smart_gym.agent.internal.model.WorkoutTaskState;
@@ -56,7 +57,31 @@ public class AgentRunTransactionService {
     private final AgentToolCallMapper toolCallMapper;
     private final WorkoutTaskStateStore workoutTaskStateStore;
 
-    /** Pins the selected version before any model call and reuses it if execution resumes. */
+    @Transactional(timeout = 10)
+    public AgentRunExecutionResponse revisionDraftPrepared(
+            Long userId,
+            String runId,
+            WorkoutPlanRevisionDraft draft,
+            String executionToken,
+            WorkoutTaskState.Update taskUpdate) {
+
+        return savePreparedDraft(
+                userId,
+                runId,
+                AgentDraftType.WORKOUT_PLAN,
+                draft,
+                draft.revision().effectiveSaveMode() == WorkoutPlanRevisionDraft.SaveMode.UPDATE_DRAFT
+                        ? "训练日调整已准备好，确认后更新原草稿。"
+                        : "训练日调整草稿已生成，确认后另存为修订版，需要手动激活。",
+                "SAVE_WORKOUT_DRAFT",
+                executionToken,
+                taskUpdate);
+    }
+
+    /**
+     * Pins the selected version before any model call and reuses it if execution
+     * resumes.
+     */
     @Transactional(timeout = 10)
     public AgentIntentPromptVersion pinIntentPrompt(Long userId, String runId, String executionToken) {
         AgentRun run = taskGuard.lock(userId, runId, executionToken);
@@ -312,6 +337,16 @@ public class AgentRunTransactionService {
             String executionToken,
             List<KnowledgeSourceRef> sources) {
         return saveReply(userId, runId, assistantContent, executionToken, null, sources);
+    }
+
+    @Transactional(timeout = 10)
+    public AgentRunExecutionResponse completeMealClarification(Long userId, String runId, String content,
+            String executionToken, MealRecordPreviewService.Pending pending) {
+        taskGuard.lock(userId, runId, executionToken);
+        runService.appendStep(userId, runId, "MEAL_RECORD_PENDING", AgentStepStatus.SUCCESS,
+                null, json(pending), 0);
+        // 同一事务内保存追问和待补充数据；回滚、失租或失败 Run 不能被下一轮续接。
+        return saveReply(userId, runId, content, executionToken, null, List.of());
     }
 
     private AgentRunExecutionResponse saveReply(

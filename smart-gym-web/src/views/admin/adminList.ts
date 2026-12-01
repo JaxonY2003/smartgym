@@ -10,6 +10,17 @@ export function formatTime(time: string | null | undefined) {
   return time ? new Date(time).toLocaleString() : '—'
 }
 
+const dateTime = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+})
+
+/** 台账里用的固定宽度时间：2026-12-02 15:32，避免 loale 变体撑乱列宽 */
+export function formatDateTime(time: string | null | undefined) {
+  if (!time) return '—'
+  const at = new Date(time)
+  return Number.isNaN(at.getTime()) ? '—' : dateTime.format(at).replaceAll('/', '-')
+}
+
 export function publicLink(url: string | null | undefined) {
   if (!url) return undefined
   try {
@@ -23,6 +34,7 @@ export function publicLink(url: string | null | undefined) {
 export async function askReason(title: string) {
   try {
     const result = await ElMessageBox.prompt('请输入操作原因，提交后会写入审计日志。', title, {
+      customClass: 'sg-messagebox',
       inputType: 'textarea', inputValidator: (value) => !!value?.trim() && value.trim().length <= 240
         || '请输入 1 至 240 个字符。', confirmButtonText: '确认提交', cancelButtonText: '取消',
     })

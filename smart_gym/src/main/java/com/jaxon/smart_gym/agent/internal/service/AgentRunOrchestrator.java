@@ -35,6 +35,7 @@ import com.jaxon.smart_gym.agent.internal.model.AgentIntentDecision;
 import com.jaxon.smart_gym.agent.internal.model.AgentPrompt;
 import com.jaxon.smart_gym.agent.internal.model.AgentTaskExecution;
 import com.jaxon.smart_gym.agent.internal.model.WorkoutCandidateSelection;
+import com.jaxon.smart_gym.agent.internal.model.WorkoutExerciseRecheckResult;
 import com.jaxon.smart_gym.agent.internal.model.WorkoutExerciseCandidate;
 import com.jaxon.smart_gym.agent.internal.model.WorkoutPlanDraft;
 import com.jaxon.smart_gym.agent.internal.model.WorkoutAndMealPlanDraft;
@@ -72,6 +73,8 @@ public class AgentRunOrchestrator {
     private final KnowledgeRetriever knowledgeRetriever;
     private final WorkoutAdjustmentService workoutAdjustments;
     private final ExercisePreferencePreviewService exercisePreferencePreviews;
+    private final WorkoutPlanRevisionService workoutRevisions;
+    private final WorkoutRevisionResolver workoutRevisionResolver;
 
     /**
      * 普通调用入口：创建 Run 后执行，不输出 SSE。
@@ -138,9 +141,34 @@ public class AgentRunOrchestrator {
             LocalDate targetDate = resolveTargetDate(request);
             String timezone = resolveTimezone(request);
 
-            var adjustment = request.context() == null
+            var revision = request.context() == null
                     ? null
-                    : request.context().workoutAdjustment();
+                    : request.context().workoutRevision();
+
+            var adjustment = request.context() == null ? null : request.context().workoutAdjustment();
+            WorkoutTaskState.Context restoredTaskContext = null;
+            if (revision == null && adjustment == null) {
+                currentNode = "LOAD_WORKOUT_TASK_STATE";
+                nodeStartedNanos = System.nanoTime();
+                restoredTaskContext = workoutTaskStateStore.load(userId, run.getConversationId(),
+                        run.getId(), run.getRequestMessageId());
+                revision = WorkoutTaskStateStore.pendingRevision(restoredTaskContext.previous());
+            }
+
+            if (revision != null) {
+                currentNode = "PREPARE_WORKOUT_REVISION";
+                nodeStartedNanos = System.nanoTime();
+
+                return executeWorkoutRevision(
+                        userId,
+                        run,
+                        request,
+                        executionToken,
+                        targetDate,
+                        timezone,
+                        revision,
+                        events);
+            }
 
             if (adjustment != null) {
                 currentNode = "PREPARE_WORKOUT_ADJUSTMENT";
@@ -156,6 +184,8 @@ public class AgentRunOrchestrator {
                         adjustment, submittedDate, timezone, events);
             }
 
+            currentNode = "LOAD_CONTEXT";
+            nodeStartedNanos = System.nanoTime();
             AgentHistoryWindow historyWindow = historyLoader.loadWindow(
                     userId,
                     run.getConversationId(),
@@ -174,11 +204,8 @@ public class AgentRunOrchestrator {
             currentNode = "LOAD_WORKOUT_TASK_STATE";
             nodeStartedNanos = System.nanoTime();
 
-            WorkoutTaskState.Context workoutTaskContext = workoutTaskStateStore.load(
-                    userId,
-                    run.getConversationId(),
-                    run.getId(),
-                    run.getRequestMessageId());
+            WorkoutTaskState.Context workoutTaskContext = restoredTaskContext != null ? restoredTaskContext
+                    : workoutTaskStateStore.load(userId, run.getConversationId(), run.getId(), run.getRequestMessageId());
 
             transactionService.nodeSucceeded(
                     userId,
@@ -259,6 +286,7 @@ public class AgentRunOrchestrator {
             boolean alreadyStreamed;
 
             WorkoutTaskState.Update pendingTaskUpdate = null;
+            MealRecordPreviewService.Pending pendingMeal = null;
 
             List<KnowledgeSourceRef> knowledgeSources = List.of();
 
@@ -327,7 +355,8 @@ public class AgentRunOrchestrator {
                             userId, run.getId(), draft, executionToken);
                 }
 
-                assistantContent = ((ExercisePreferencePreviewService.NeedsClarification) result).message();
+                assistantContent = ((ExercisePreferencePreviewService.NeedsClarification) result)
+                        .message();
                 alreadyStreamed = false;
 
             } else if (decision.intent() == AgentIntent.MEAL_PLAN) {
@@ -364,8 +393,11 @@ public class AgentRunOrchestrator {
                                 ? targetDate
                                 : submittedAt.atZone(zone).toLocalDate();
 
-                var result = mealRecordPreviewService.prepare(
-                        request.content(), mealReferenceDate, zone, submittedAt);
+                var previousMeal = mealRecordPreviewService.loadPending(userId, run.getConversationId(),
+                        run.getId(), run.getRequestMessageId());
+                var result = previousMeal == null
+                        ? mealRecordPreviewService.prepare(request.content(), mealReferenceDate, zone, submittedAt)
+                        : mealRecordPreviewService.prepare(request.content(), mealReferenceDate, zone, submittedAt, previousMeal);
 
                 if (result instanceof MealRecordPreviewService.Ready ready) {
                     currentNode = "SAVE_MEAL_RECORD_DRAFT";
@@ -374,7 +406,9 @@ public class AgentRunOrchestrator {
                             userId, run.getId(), ready.draft(), executionToken);
                 }
 
-                assistantContent = ((MealRecordPreviewService.NeedsClarification) result).message();
+                var missingMeal = (MealRecordPreviewService.NeedsClarification) result;
+                assistantContent = missingMeal.message();
+                pendingMeal = missingMeal.pending();
                 alreadyStreamed = false;
             } else if (isTrainingPlanIntent(decision.intent())) {
                 // A. 解析并合并本次训练条件。
@@ -619,7 +653,9 @@ public class AgentRunOrchestrator {
                             "save_assistant_message",
                             "正在保存回复"));
 
-            AgentRunExecutionResponse response = knowledgeSources.isEmpty()
+            AgentRunExecutionResponse response = pendingMeal != null
+                    ? transactionService.completeMealClarification(userId, run.getId(), assistantContent, executionToken, pendingMeal)
+                    : knowledgeSources.isEmpty()
                     ? transactionService.complete(userId, run.getId(), assistantContent,
                             executionToken, pendingTaskUpdate)
                     : transactionService.completeWithSources(userId, run.getId(), assistantContent,
@@ -928,4 +964,137 @@ public class AgentRunOrchestrator {
 
         return finalDraft;
     }
+
+    private AgentRunExecutionResponse executeWorkoutRevision(
+            Long userId,
+            AgentRun run,
+            SendMessageRequest request,
+            String token,
+            LocalDate date,
+            String timezone,
+            SendMessageRequest.WorkoutRevisionRef revision,
+            AgentRunEventSink events) {
+
+        String runId = run.getId();
+
+        events.send(
+                "status",
+                new AgentRunEventSink.Status(
+                        runId,
+                        "prepare_workout_revision",
+                        "正在读取原计划并解析调整要求"));
+
+        var source = workoutRevisions.loadSource(
+                userId,
+                revision);
+
+        var taskContext = workoutTaskStateStore.load(
+                userId,
+                run.getConversationId(),
+                runId,
+                run.getRequestMessageId());
+
+        transactionService.intentDetected(
+                userId,
+                runId,
+                new AgentIntentDecision(
+                        AgentIntent.WORKOUT_PLAN,
+                        false,
+                        null,
+                        null),
+                0,
+                token);
+
+        var turn = workoutRevisionResolver.resolve(
+                source,
+                taskContext,
+                request.content());
+
+        if (!turn.ready()) {
+            // 有澄清状态时，与 Assistant 回复在同一事务提交。
+            var response = transactionService.complete(
+                    userId,
+                    runId,
+                    turn.reply(),
+                    token,
+                    turn.update());
+            // 提交成功后再输出，避免显示实际已回滚的回复。
+            events.send("token", new AgentRunEventSink.Token(runId, response.content()));
+            return response;
+        }
+
+        var draft = turn.draft();
+
+        var requirements = workoutRevisions.requirements(userId, draft);
+
+        var health = contextLoader.load(userId, date, timezone);
+
+        var exerciseIds = draft.workoutPlan().days().stream()
+                .flatMap(day -> day.exercises().stream())
+                .map(row -> row.exerciseId())
+                .distinct()
+                .toList();
+
+        var recheck = workoutRevisions.recheckCandidates(
+                health,
+                requirements,
+                exerciseIds);
+
+        if (!recheck.allEligible()) {
+            throw new BusinessException(
+                    "WORKOUT_REVISION_UNAVAILABLE",
+                    revisionRecheckFailure(recheck),
+                    HttpStatus.CONFLICT);
+        }
+
+        var selection = new WorkoutCandidateSelection(
+                WorkoutCandidateSelection.Status.READY,
+                recheck.candidates(),
+                List.of(),
+                null);
+
+        workoutDraftValidator.validate(
+                draft.asTrainingDraft(),
+                requirements,
+                selection.candidates());
+
+        // 现有确认流程会读取这两个步骤的结果。
+        transactionService.nodeSucceeded(
+                userId,
+                runId,
+                "RESOLVE_WORKOUT_REQUIREMENTS",
+                WorkoutRequirementResolution.ready(
+                        requirements,
+                        List.of()),
+                0,
+                token);
+
+        transactionService.nodeSucceeded(
+                userId,
+                runId,
+                "LOAD_WORKOUT_CANDIDATES",
+                selection,
+                0,
+                token);
+
+        return transactionService.revisionDraftPrepared(
+                userId,
+                runId,
+                draft,
+                token,
+                turn.update());
+    }
+
+    private String revisionRecheckFailure(WorkoutExerciseRecheckResult recheck) {
+        if (recheck.status() == WorkoutExerciseRecheckResult.Status.CONTEXT_NOT_READY) {
+            return "暂时无法调整：" + recheck.message();
+        }
+        String details = recheck.excluded().stream()
+                .limit(5)
+                .map(item -> "动作 " + item.exerciseId() + "：" + item.reason())
+                .collect(java.util.stream.Collectors.joining("；"));
+        String message = "原计划部分动作不符合当前条件：" + details;
+        return message.length() > 900 ? message.substring(0, 900) + "…" : message;
+    }
+
 }

@@ -42,6 +42,14 @@ public interface AgentConversationMapper extends BaseMapper<AgentConversation> {
             @Param("conversationId") String conversationId);
 
     @Update("""
+            UPDATE agent_conversation
+            SET workout_revision_dismissed_version = GREATEST(workout_revision_dismissed_version, #{version})
+            WHERE id = #{conversationId} AND user_id = #{userId} AND status = 'ACTIVE'
+            """)
+    int dismissWorkoutRevision(@Param("userId") Long userId,
+            @Param("conversationId") String conversationId, @Param("version") long version);
+
+    @Update("""
             UPDATE agent_conversation SET title = #{title}, updated_at = #{now}
             WHERE id = #{conversationId} AND user_id = #{userId}
             """)

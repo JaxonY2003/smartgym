@@ -5,7 +5,10 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -15,25 +18,37 @@ import org.springframework.transaction.annotation.Transactional;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.jaxon.smart_gym.agent.internal.domain.AgentMessageRole;
+import com.jaxon.smart_gym.agent.internal.dto.AgentFeedbackResponse;
+import com.jaxon.smart_gym.agent.internal.dto.AgentMessageCursorResponse;
 import com.jaxon.smart_gym.agent.internal.dto.AgentMessageResponse;
 import com.jaxon.smart_gym.agent.internal.entity.AgentConversation;
+import com.jaxon.smart_gym.agent.internal.entity.AgentFeedback;
 import com.jaxon.smart_gym.agent.internal.entity.AgentMessage;
 import com.jaxon.smart_gym.agent.internal.mapper.AgentConversationMapper;
+import com.jaxon.smart_gym.agent.internal.mapper.AgentFeedbackMapper;
 import com.jaxon.smart_gym.agent.internal.mapper.AgentMessageMapper;
 import com.jaxon.smart_gym.common.exception.BusinessException;
 import com.jaxon.smart_gym.common.response.PageResponse;
+
+import tools.jackson.databind.json.JsonMapper;
 
 @Service
 public class AgentMessageService {
 
     private final AgentMessageMapper messageMapper;
     private final AgentConversationMapper conversationMapper;
+    private final AgentFeedbackMapper feedbackMapper;
+    private final JsonMapper json;
 
     public AgentMessageService(
             AgentMessageMapper messageMapper,
-            AgentConversationMapper conversationMapper) {
+            AgentConversationMapper conversationMapper,
+            AgentFeedbackMapper feedbackMapper,
+            JsonMapper json) {
         this.messageMapper = messageMapper;
         this.conversationMapper = conversationMapper;
+        this.feedbackMapper = feedbackMapper;
+        this.json = json;
     }
 
     @Transactional(readOnly = true)
@@ -73,19 +88,7 @@ public class AgentMessageService {
 
         Collections.reverse(records);
 
-        List<AgentMessageResponse> items = records.stream()
-                .map(message -> new AgentMessageResponse(
-                        message.getId(),
-                        message.getConversationId(),
-                        message.getRunId(),
-                        message.getSequenceNo(),
-                        message.getRole(),
-                        message.getContent(),
-                        message.getCreatedAt() == null
-                                ? null
-                                : message.getCreatedAt()
-                                        .atOffset(ZoneOffset.UTC)))
-                .toList();
+        List<AgentMessageResponse> items = toResponses(userId, conversationId, records);
 
         return PageResponse.of(items, result.getCurrent(), result.getSize(), result.getTotal());
 
@@ -243,6 +246,95 @@ public class AgentMessageService {
         }
 
         return message;
+    }
+
+    @Transactional(readOnly = true)
+    public AgentMessageCursorResponse listMessagesByCursor(
+            Long userId,
+            String conversationId,
+            Integer beforeSequenceNo,
+            long pageSize) {
+
+        if (pageSize < 1 || pageSize > 100
+                || (beforeSequenceNo != null && beforeSequenceNo <= 0)) {
+            throw new BusinessException(
+                    "VALIDATION_ERROR",
+                    "pageSize 必须在 1～100 之间，beforeSequenceNo 必须大于 0",
+                    HttpStatus.UNPROCESSABLE_CONTENT);
+        }
+
+        // 沿用可见会话检查：
+        // 允许读取归档会话，禁止读取已删除或他人的会话。
+        AgentConversation conversation = conversationMapper.selectOwnedVisible(
+                userId,
+                conversationId);
+
+        if (conversation == null) {
+            throw new BusinessException(
+                    "RESOURCE_NOT_FOUND",
+                    "Agent 会话不存在",
+                    HttpStatus.NOT_FOUND);
+        }
+
+        LambdaQueryWrapper<AgentMessage> query = new LambdaQueryWrapper<AgentMessage>()
+                .eq(
+                        AgentMessage::getConversationId,
+                        conversationId);
+
+        if (beforeSequenceNo != null) {
+            query.lt(
+                    AgentMessage::getSequenceNo,
+                    beforeSequenceNo);
+        }
+
+        // pageSize 已限定为 1～100，
+        // 这里拼接的是校验后的整数。
+        query.orderByDesc(AgentMessage::getSequenceNo)
+                .last("LIMIT " + (pageSize + 1));
+
+        List<AgentMessage> records = new ArrayList<>(
+                messageMapper.selectList(query));
+
+        boolean hasMore = records.size() > pageSize;
+
+        if (hasMore) {
+            // 去掉仅用来判断 hasMore 的额外一条，
+            // 下一次查询时再返回它。
+            records = new ArrayList<>(
+                    records.subList(0, (int) pageSize));
+        }
+
+        // 数据库先取最近的一批，
+        // 响应按从旧到新的顺序展示。
+        Collections.reverse(records);
+
+        List<AgentMessageResponse> items = toResponses(userId, conversationId, records);
+
+        Integer nextBeforeSequenceNo = hasMore
+                ? records.getFirst().getSequenceNo()
+                : null;
+
+        return new AgentMessageCursorResponse(
+                items,
+                hasMore,
+                nextBeforeSequenceNo);
+    }
+
+    private List<AgentMessageResponse> toResponses(Long userId, String conversationId, List<AgentMessage> records) {
+        if (records.isEmpty()) return List.of();
+        // 每页一次批量查询，页码和游标模式使用同一映射，避免逐条查询评价。
+        Map<String, AgentFeedbackResponse> feedbacks = feedbackMapper.selectList(
+                new LambdaQueryWrapper<AgentFeedback>()
+                        .eq(AgentFeedback::getUserId, userId)
+                        .eq(AgentFeedback::getConversationId, conversationId)
+                        .in(AgentFeedback::getMessageId, records.stream().map(AgentMessage::getId).toList()))
+                .stream().map(item -> AgentFeedbackResponse.from(item, json))
+                .collect(Collectors.toMap(AgentFeedbackResponse::messageId, Function.identity()));
+        return records.stream().map(message -> new AgentMessageResponse(
+                message.getId(), message.getConversationId(), message.getRunId(), message.getSequenceNo(),
+                message.getRole(), message.getContent(),
+                message.getCreatedAt() == null ? null : message.getCreatedAt().atOffset(ZoneOffset.UTC),
+                feedbacks.get(message.getId()))).toList();
     }
 
     private String newMessageId() {

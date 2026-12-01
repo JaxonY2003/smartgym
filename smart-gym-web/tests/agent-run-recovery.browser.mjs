@@ -39,6 +39,9 @@ async function setup(t, mode = 'reused') {
     if (!url.pathname.startsWith('/api/')) return route.continue()
     const pathname = url.pathname.replace('/api/v1', '')
     const respond = (data) => route.fulfill({ json: envelope(data) })
+    if (/^\/agent\/conversations\/[^/]+$/.test(pathname) && request.method() === 'GET') {
+      return respond({ id: pathname.split('/').pop(), status: 'ACTIVE', workoutRevision: null, createdAt })
+    }
     if (pathname === '/auth/me') return respond({ id: 7, account: 'mock', displayName: '恢复验收用户', roles: ['MEMBER'], avatarUrl: null, createdAt })
     if (pathname === '/agent/conversations' && request.method() === 'GET') return respond(pageData([
       { id: 'conv-1', title: '恢复测试会话', status: 'ACTIVE', createdAt },

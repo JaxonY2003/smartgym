@@ -60,9 +60,13 @@ class ApiError extends Error {
 async function fixture(t, options = {}) {
   const gets = [], posts = [], notices = [], reads = []
   const clock = manualScheduler()
-  const auth = vue.reactive({ isLoggedIn: true, user: { id: 7 } })
+  const route = vue.reactive({ query: options.query ?? {} })
+  const replaces = []
+  const auth = vue.reactive({ isLoggedIn: true, user: { id: 7 }, ...options.auth })
   const api = {
     getConversations: async () => ({ items: [] }),
+    getConversation: async (id) => ({ id, status: 'ACTIVE', workoutRevision: null }),
+    dismissWorkoutRevision: async () => {},
     createConversation: async () => ({ id: 'conv-test', title: '测试会话' }),
     getRunDetail: async (id) => { gets.push(id); return options.run ?? run() },
     getMessages: async (conversationId, query, requestOptions) => {
@@ -76,8 +80,8 @@ async function fixture(t, options = {}) {
   const page = evaluate(pageCode, {
     vue,
     'vue-router': {
-      useRoute: () => ({ query: {} }),
-      useRouter: () => ({ replace: async () => assert.fail('普通会话不应改写调整入口参数') }),
+      useRoute: () => route,
+      useRouter: () => ({ replace: async ({ query }) => { replaces.push(query); route.query = query } }),
     },
     'element-plus': {
       ElMessage: Object.fromEntries(['warning', 'error', 'success', 'info'].map((key) => [key, (text) => notices.push(text)])),
@@ -85,6 +89,8 @@ async function fixture(t, options = {}) {
     },
     '@/utils/request': { ApiError },
     '@element-plus/icons-vue': { Promotion: {} },
+    '@/components/HomeNav.vue': { default: {} },
+    '@/components/agent/MarkdownText.vue': { default: {} },
     '@/components/WorkoutPlanDraftPreview.vue': { default: {} },
     '@/components/MealRecordDraftPreview.vue': { default: {} },
     '@/components/MealPlanDraftPreview.vue': { default: {} },
@@ -110,7 +116,7 @@ async function fixture(t, options = {}) {
     return options.fetch ? options.fetch(posts.length, init) : response(event('run_reused', { runId: 'run-original', status: 'WAITING_CONFIRMATION' }))
   })
   await flush()
-  return { state, app, gets, posts, notices, reads, auth, api, ...clock }
+  return { state, app, gets, posts, notices, reads, auth, api, route, replaces, ...clock }
 }
 
 for (const status of ['WAITING_CONFIRMATION', 'COMPLETED', 'CONFIRMED', 'REJECTED']) {
@@ -536,6 +542,7 @@ test('尚未取得 Run 编号时不能转后台，正常完成后也不能再次
   stream.send('status', { runId: 'run-original', message: '生成中' })
   await flush()
   assert.equal(c.state.activeStreamRunId, 'run-original')
+  stream.send('token', { runId: 'run-original', content: '正常回答' })
   stream.send('done', { runId: 'run-original', messageId: 'answer-original', status: 'COMPLETED' })
   await sending
   c.state.switchToBackground()
@@ -671,7 +678,8 @@ const done = () => event('done', { runId: 'run-original', messageId: 'assistant-
 test('工具 SSE 首事件绑定 Run，重复开始和结束快照只更新一张卡片，保留 0ms', async t => {
   const c = await fixture(t, { fetch: () => response(
     event('tool_call', toolCall()), event('tool_call', toolCall()),
-    event('tool_call', toolCall('success')), event('tool_call', toolCall('success')), done(),
+    event('tool_call', toolCall('success')), event('tool_call', toolCall('success')),
+    event('token', { runId: 'run-original', content: '查询完成' }), done(),
   ) })
   await c.state.sendMessage('最近训练几次')
   const assistant = c.state.messages[1]
@@ -1072,4 +1080,383 @@ test('补入旧消息和异步高度变化保持阅读锚点，恢复更新不�
   container.scrollTop = container.scrollHeight - container.clientHeight
   c.state.onMessageScroll()
   assert.equal(c.state.readingHistory, false)
+})
+
+const savedFeedback = (overrides = {}) => ({
+  messageId: 'assistant-original', rating: 4, tags: [], comment: '建议很实用',
+  createdAt: '2026-11-26T12:00:00Z', ...overrides,
+})
+async function feedbackFixture(t, options = {}) {
+  const submissions = []
+  const c = await fixture(t, {
+    ...options,
+    api: { submitFeedback: async (conversationId, payload, requestOptions) => {
+      submissions.push({ conversationId, payload, requestOptions })
+      return savedFeedback({ rating: payload.rating, comment: payload.comment ?? null })
+    }, ...options.api },
+  })
+  await c.state.selectConversation('conv-test')
+  await flush()
+  return { ...c, submissions, assistant: () => c.state.messages.find((m) => m.messageId === 'assistant-original') }
+}
+
+test('消息评价提交服务端返回值，刷新历史后恢复评分和说明，查看时不能重复提交', async (t) => {
+  let saved = null
+  const c = await feedbackFixture(t, { api: {
+    getMessages: async () => ({ items: [userMessage(), { ...assistantMessage(), feedback: saved }], totalPages: 1 }),
+    submitFeedback: async (id, payload) => { saved = savedFeedback({ rating: payload.rating, comment: payload.comment }); return saved },
+  } })
+  c.state.openFeedback(c.assistant())
+  c.state.feedbackRating = 4
+  c.state.feedbackComment = '  建议很实用  '
+  await c.state.submitFeedback()
+  assert.deepEqual(c.assistant().feedback, saved)
+  assert.equal(c.state.feedbackVisible, false)
+  await c.state.selectConversation('conv-test')
+  c.state.openFeedback(c.assistant())
+  assert.equal(c.state.feedbackRating, 4)
+  assert.equal(c.state.feedbackComment, '建议很实用')
+  await c.state.submitFeedback()
+  assert.deepEqual(c.assistant().feedback, saved)
+  assert.deepEqual(c.notices.filter((m) => m === '感谢你的反馈'), ['感谢你的反馈'])
+})
+
+test('消息评价拒绝空评分、小数和超长说明，保留表单供修正', async (t) => {
+  const c = await feedbackFixture(t)
+  c.state.openFeedback(c.assistant())
+  for (const rating of [0, 6, 1.5]) {
+    c.state.feedbackRating = rating
+    await c.state.submitFeedback()
+    assert.match(c.state.feedbackError, /1～5/)
+  }
+  c.state.feedbackRating = 5
+  c.state.feedbackComment = '字'.repeat(201)
+  await c.state.submitFeedback()
+  assert.match(c.state.feedbackError, /200/)
+  assert.equal(c.submissions.length, 0)
+  assert.equal(c.state.feedbackVisible, true)
+})
+
+test('消息评价重复点击只提交一次，成功前不显示已评价', async (t) => {
+  const pending = deferred()
+  let count = 0
+  const c = await feedbackFixture(t, { api: { submitFeedback: () => { count++; return pending.promise } } })
+  c.state.openFeedback(c.assistant())
+  const first = c.state.submitFeedback()
+  await c.state.submitFeedback()
+  assert.equal(count, 1)
+  assert.equal(c.state.feedbackSaving, true)
+  assert.equal(c.assistant().feedback, undefined)
+  pending.resolve(savedFeedback())
+  await first
+  assert.equal(c.assistant().feedback.rating, 4)
+  assert.equal(c.state.feedbackSaving, false)
+})
+
+test('消息评价失败保留评分与说明，重试发送相同内容并使用可取消请求', async (t) => {
+  const calls = []
+  const c = await feedbackFixture(t, { api: { submitFeedback: async (id, payload, options) => {
+    calls.push({ id, payload, options })
+    if (calls.length === 1) throw new TypeError('network')
+    return savedFeedback()
+  } } })
+  c.state.openFeedback(c.assistant())
+  c.state.feedbackRating = 4
+  c.state.feedbackComment = '建议很实用'
+  await c.state.submitFeedback()
+  assert.equal(c.state.feedbackVisible, true)
+  assert.match(c.state.feedbackError, /重试/)
+  assert.equal(c.assistant().feedback, undefined)
+  assert.equal(c.state.feedbackRating, 4)
+  assert.equal(c.state.feedbackComment, '建议很实用')
+  await c.state.submitFeedback()
+  assert.deepEqual(calls[0].payload, calls[1].payload)
+  assert.ok(calls[1].options.signal instanceof AbortSignal)
+  assert.equal(c.state.feedbackError, '')
+})
+
+test('消息评价遇到其他页面已评价时，读取真实原评价并进入查看状态', async (t) => {
+  const saved = savedFeedback({ rating: 2, comment: '时间过长' })
+  const reads = []
+  const c = await feedbackFixture(t, { api: {
+    submitFeedback: async () => { throw new ApiError('AGENT_FEEDBACK_ALREADY_SUBMITTED') },
+    getFeedback: async (...args) => { reads.push(args); return saved },
+  } })
+  c.state.openFeedback(c.assistant())
+  await c.state.submitFeedback()
+  assert.equal(reads[0][0], 'conv-test')
+  assert.equal(reads[0][1], 'assistant-original')
+  assert.deepEqual(c.assistant().feedback, saved)
+  assert.equal(c.state.feedbackRating, 2)
+  assert.equal(c.state.feedbackComment, '时间过长')
+  assert.equal(c.state.feedbackVisible, true)
+  assert.equal(c.state.feedbackSaving, false)
+  await c.state.submitFeedback()
+  assert.equal(reads.length, 1)
+})
+
+for (const action of ['切换会话', '退出登录', '切换账号', '卸载页面']) {
+  test(`消息评价等待期间${action}会取消请求，迟到响应不污染页面`, async (t) => {
+    const pending = deferred()
+    let signal
+    const c = await feedbackFixture(t, { api: { submitFeedback: (id, payload, options) => { signal = options.signal; return pending.promise } } })
+    const original = c.assistant()
+    c.state.openFeedback(original)
+    const task = c.state.submitFeedback()
+    if (action === '切换会话') await c.state.selectConversation('conv-other')
+    else if (action === '退出登录') c.auth.isLoggedIn = false
+    else if (action === '切换账号') c.auth.user = { id: 8 }
+    else c.app.unmount()
+    assert.equal(signal.aborted, true)
+    pending.resolve(savedFeedback())
+    await task
+    assert.equal(original.feedback, undefined)
+    assert.equal(c.state.feedbackVisible, false)
+    assert.equal(c.state.feedbackSaving, false)
+    assert.equal(c.notices.includes('感谢你的反馈'), false)
+  })
+}
+
+test('归档会话可以查看已有评价，未评价消息不能新建评价', async (t) => {
+  const c = await feedbackFixture(t, { history: [userMessage(), { ...assistantMessage(), feedback: savedFeedback() }] })
+  c.state.conversationStatus = 'ARCHIVED'
+  c.state.openFeedback(c.assistant())
+  assert.equal(c.state.feedbackVisible, true)
+  assert.equal(c.state.feedbackRating, 4)
+  await c.state.submitFeedback()
+  assert.equal(c.submissions.length, 0)
+  c.state.resetFeedback()
+  c.assistant().feedback = null
+  c.state.openFeedback(c.assistant())
+  assert.equal(c.state.feedbackVisible, false)
+})
+
+test('向前加载的旧消息恢复评价，已有评价不被后到的恢复快照清空', async (t) => {
+  const saved = savedFeedback({ messageId: 'history-2' })
+  const c = await historyFixture(t, 3, 4, async () => ({
+    items: [{ ...historyItem(2), feedback: saved }], hasMore: false, nextBeforeSequenceNo: null,
+  }))
+  await c.state.loadEarlierHistory()
+  const message = c.state.messages.find((item) => item.messageId === 'history-2')
+  assert.deepEqual(message.feedback, saved)
+  c.state.applyRecoveredResult(run('COMPLETED', { runId: 'history-run-1' }), { assistant: { ...historyItem(2), feedback: null } })
+  assert.deepEqual(message.feedback, saved)
+})
+
+test('Run 恢复的持久化消息带回评价', async (t) => {
+  const c = await feedbackFixture(t)
+  c.state.applyRecoveredResult(run('COMPLETED'), { assistant: { ...assistantMessage(), feedback: savedFeedback() } })
+  assert.equal(c.assistant().feedback.rating, 4)
+})
+
+const revisionConversation = `conv_${'c'.repeat(32)}`
+const revisionQuery = () => ({ revisionPlanId: '101', revisionPlanVersion: '3' })
+const revisionDraft = { basePlanId: 101, basePlanVersion: 3, baseDayId: 203, beforeDayOfWeek: 3, afterDayOfWeek: 5 }
+
+test('计划修订入口创建独立会话，不自动发送；后续多轮保留同一计划引用', async (t) => {
+  const c = await fixture(t, { query: revisionQuery(), api: {
+    createConversation: async () => ({ id: revisionConversation, status: 'ACTIVE' }),
+  } })
+  assert.equal(c.posts.length, 0)
+  assert.equal(c.route.query.revisionConversation, revisionConversation)
+  assert.equal(c.route.query.revisionOwner, '7')
+  await c.state.sendMessage('周三没空')
+  await c.state.sendMessage('周五')
+  assert.equal(c.posts.length, 2)
+  for (const post of c.posts) {
+    assert.deepEqual(JSON.parse(post.body).context.workoutRevision, { planId: 101, planVersion: 3 })
+    assert.equal(JSON.parse(post.body).context.workoutAdjustment, undefined)
+  }
+})
+
+test('刷新计划修订对话通过归属查询恢复，不重发、不创建新对话', async (t) => {
+  let created = 0
+  const c = await fixture(t, { query: { ...revisionQuery(), revisionConversation, revisionOwner: '7' }, api: {
+    getConversation: async () => ({ id: revisionConversation, status: 'ACTIVE' }),
+    createConversation: async () => { created++; return {} },
+  } })
+  assert.equal(created, 0)
+  assert.equal(c.posts.length, 0)
+  assert.equal(c.state.revisionContext.conversationId, revisionConversation)
+  await c.state.sendMessage('周五')
+  assert.deepEqual(JSON.parse(c.posts[0].body).context.workoutRevision, { planId: 101, planVersion: 3 })
+})
+
+for (const query of [
+  { revisionPlanId: 'NaN', revisionPlanVersion: '3' },
+  { revisionPlanId: '101', revisionPlanVersion: '0' },
+  { ...revisionQuery(), revisionConversation, revisionOwner: '8' },
+  { ...revisionQuery(), workoutSessionId: '1', workoutFeedbackId: '2' },
+]) test(`非法或其他账号修订链接被清除：${JSON.stringify(query)}`, async (t) => {
+  let created = 0
+  const c = await fixture(t, { query, api: { createConversation: async () => { created++; return {} } } })
+  assert.equal(created, 0)
+  assert.equal(c.posts.length, 0)
+  assert.equal(c.state.revisionContext, null)
+  assert.equal(c.route.query.revisionPlanId, undefined)
+  assert.ok(c.notices.some((text) => text.includes('链接无效')))
+})
+
+test('退出修订后普通提问不再携带计划引用', async (t) => {
+  const c = await fixture(t, { query: revisionQuery() })
+  await c.state.exitRevision()
+  await c.state.sendMessage('训练前吃什么')
+  assert.equal(JSON.parse(c.posts[0].body).context.workoutRevision, undefined)
+  assert.equal(c.route.query.revisionPlanId, undefined)
+})
+
+test('切换会话后清除修订目标', async (t) => {
+  const c = await fixture(t, { query: revisionQuery() })
+  await c.state.selectConversation('conv-other')
+  assert.equal(c.state.revisionContext, null)
+  await c.state.sendMessage('周五')
+  assert.equal(JSON.parse(c.posts[0].body).context.workoutRevision, undefined)
+})
+
+test('切换账号后清除修订目标和刷新参数', async (t) => {
+  const c = await fixture(t, { query: revisionQuery() })
+  c.auth.user = { id: 8 }
+  await flush()
+  assert.equal(c.state.revisionContext, null)
+  assert.equal(c.route.query.revisionConversation, undefined)
+})
+
+test('历史和 Run 恢复保留训练日差异', async (t) => {
+  const c = await fixture(t, { run: run('WAITING_CONFIRMATION', { draft: { workoutPlan: { name: '调整计划', days: [] }, revision: revisionDraft } }) })
+  await c.state.selectConversation('conv-test')
+  assert.deepEqual(c.state.messages[1].preview.revision, revisionDraft)
+})
+
+test('创建修订会话尚未返回时切换账号，迟到结果不能绑定到新账号', async (t) => {
+  const pending = deferred()
+  const c = await fixture(t, { query: revisionQuery(), api: { createConversation: () => pending.promise } })
+  c.auth.user = { id: 8 }
+  pending.resolve({ id: revisionConversation, status: 'ACTIVE' })
+  await flush()
+  assert.equal(c.state.revisionContext, null)
+  assert.equal(c.state.currentConversationId, null)
+})
+
+test('首次加载用户信息不会清掉计划修订入口', async (t) => {
+  const c = await fixture(t, { query: revisionQuery(), auth: {
+    user: null, fetchCurrentUser: async function () { this.user = { id: 7 } },
+  } })
+  assert.equal(c.state.revisionContext.planId, 101)
+  assert.equal(c.route.query.revisionPlanId, '101')
+})
+
+
+test('SSE done 缺少正文时自动读取已落库回复，不保留空白消息', async (t) => {
+  const c = await fixture(t, { run: qaRun(), history: [userMessage(), { ...assistantMessage(), content: '你希望把这次训练移到星期几？' }],
+    fetch: () => response(event('status', { runId: 'run-original', message: '保存回复' }), done()),
+  })
+  await c.state.sendMessage('周三没空')
+  await flush()
+  assert.equal(c.gets.length, 1)
+  assert.equal(c.posts.length, 1)
+  assert.equal(c.state.messages[1].text, '你希望把这次训练移到星期几？')
+  assert.equal(c.state.messages[1].messageId, 'assistant-original')
+  assert.equal(c.state.messages[1].done, true)
+})
+
+test('从普通历史列表打开会话恢复待补充修订，下一条回答携带原计划引用', async (t) => {
+  const c = await fixture(t, { api: {
+    getConversation: async (id) => ({ id, status: 'ACTIVE', workoutRevision: { planId: 101, planVersion: 3 } }),
+  } })
+  await c.state.selectConversation(revisionConversation)
+  assert.equal(c.state.revisionContext.planId, 101)
+  await c.state.sendMessage('周五')
+  assert.deepEqual(JSON.parse(c.posts[0].body).context.workoutRevision, { planId: 101, planVersion: 3 })
+})
+
+test('退出修订必须先持久化，失败保留模式，成功后重新打开不再恢复', async (t) => {
+  let dismissed = false, shouldFail = true
+  const c = await fixture(t, { api: {
+    getConversation: async (id) => ({ id, status: 'ACTIVE', workoutRevision: dismissed ? null : { planId: 101, planVersion: 3 } }),
+    dismissWorkoutRevision: async (id) => {
+      assert.equal(id, revisionConversation)
+      if (shouldFail) throw new Error('temporary failure')
+      dismissed = true
+    },
+  } })
+  await c.state.selectConversation(revisionConversation)
+  await c.state.exitRevision()
+  assert.ok(c.state.revisionContext)
+  assert.equal(dismissed, false)
+  shouldFail = false
+  await c.state.exitRevision()
+  assert.equal(c.state.revisionContext, null)
+  await c.state.selectConversation(revisionConversation)
+  assert.equal(c.state.revisionContext, null)
+})
+
+test('会话恢复期间禁止发送，迟到的上一会话结果不能覆盖当前修订', async (t) => {
+  const pending = deferred()
+  const c = await fixture(t, { api: {
+    getConversation: async (id) => id === 'conv-old' ? pending.promise
+      : { id, status: 'ACTIVE', workoutRevision: { planId: 202, planVersion: 2 } },
+  } })
+  const old = c.state.selectConversation('conv-old')
+  await flush()
+  await c.state.sendMessage('周五')
+  assert.equal(c.posts.length, 0)
+  await c.state.selectConversation(revisionConversation)
+  pending.resolve({ id: 'conv-old', status: 'ACTIVE', workoutRevision: { planId: 101, planVersion: 1 } })
+  await old
+  assert.equal(c.state.revisionContext.planId, 202)
+  assert.equal(c.state.revisionContext.conversationId, revisionConversation)
+})
+
+
+test('计划修订 SSE 错误展示后端给出的具体条件', async (t) => {
+  const detail = '原计划部分动作不符合当前条件：动作 1：可用器械数量不足：哑铃，需要 2，可用 1'
+  const c = await fixture(t, { fetch: () => response(event('error', {
+    runId: 'run-original', code: 'WORKOUT_REVISION_UNAVAILABLE', message: detail,
+  })) })
+  await c.state.sendMessage('周四')
+  await flush()
+  assert.equal(c.state.messages[1].text, `⚠️ ${detail}`)
+  assert.ok(c.notices.includes(detail))
+})
+
+for (const historyOnly of [false, true]) {
+  test(`计划修订失败在${historyOnly ? '重进历史会话' : 'GET 恢复'}后仍显示具体原因`, async (t) => {
+    const detail = '暂时无法调整：请先配置可用器械及数量，或明确本次只做徒手训练。'
+    const c = await fixture(t, { run: run('FAILED', {
+      errorCode: 'WORKOUT_REVISION_UNAVAILABLE', errorMessage: detail,
+    }), ...(historyOnly ? { history: [userMessage()] } : {}) })
+    if (historyOnly) await c.state.selectConversation('conv-test')
+    else await c.state.sendMessage('周四')
+    await flush()
+    assert.equal(c.state.messages[1].text, `⚠️ ${detail}`)
+  })
+}
+
+test('输入法正在组词、确认候选词的 Enter 和 229 不触发发送', async (t) => {
+  const c = await fixture(t)
+  c.state.inputText = '牛奶300ml'
+  const enter = (extra = {}) => ({ key: 'Enter', preventDefault() { assert.fail('输入法确认不得被阻止') }, ...extra })
+  c.state.onInputCompositionStart()
+  c.state.onInputKeydown(enter())
+  c.state.onInputCompositionEnd()
+  c.state.onInputKeydown(enter())
+  c.state.onInputKeydown(enter({ isComposing: true }))
+  c.state.onInputKeydown(enter({ keyCode: 229 }))
+  await flush()
+  assert.equal(c.posts.length, 0)
+  assert.equal(c.state.inputText, '牛奶300ml')
+})
+
+test('普通 Enter 发送一次，Shift+Enter 留给文本框换行，长按不会重复发送', async (t) => {
+  const c = await fixture(t)
+  c.state.inputText = '记录早餐'
+  let prevented = 0
+  c.state.onInputKeydown({ key: 'Enter', shiftKey: true, preventDefault() { assert.fail('换行不应被阻止') } })
+  assert.equal(c.posts.length, 0)
+  c.state.onInputKeydown({ key: 'Enter', repeat: true, preventDefault() { prevented++ } })
+  assert.equal(c.posts.length, 0)
+  c.state.onInputKeydown({ key: 'Enter', preventDefault() { prevented++ } })
+  await flush()
+  assert.equal(c.posts.length, 1)
+  assert.equal(prevented, 2)
 })

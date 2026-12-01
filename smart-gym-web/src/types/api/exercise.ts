@@ -58,7 +58,10 @@ export interface Exercise {
   defaultRestSeconds: number | null
   /** 禁忌与注意事项，如"严重膝关节疼痛" */
   contraindications: string[]
-  /** 图像 URL：当前为 null，后续接入 MinIO 对象存储后下发 */
+  coverAssetId?: number | null
+  coverUrl?: string | null
+  coverUrlExpiresAt?: string | null
+  /** 与 coverUrl 兼容的动作图片地址 */
   thumbnailUrl: string | null
 }
 
@@ -80,9 +83,12 @@ export type EquipmentCategory =
   | 'OTHER'
 
 /** 器械状态（4.3） */
-export type EquipmentStatus = 'ACTIVE' | 'INACTIVE'
+export type EquipmentStatus = 'ACTIVE' | 'INACTIVE' | 'MAINTENANCE'
 
 export interface Equipment {
+  coverAssetId: number | null
+  coverUrl: string | null
+  coverUrlExpiresAt: string | null
   id: number
   name: string
   category: EquipmentCategory

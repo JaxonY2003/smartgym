@@ -20,8 +20,20 @@ public record WorkoutPlanResponse(
         List<String> assumptions,
         List<WorkoutPlanDayResponse> days,
         OffsetDateTime createdAt,
-        OffsetDateTime updatedAt
+        OffsetDateTime updatedAt,
+        boolean canReviseInPlace,
+        Long revisionParentPlanId,
+        Long revisionRootPlanId,
+        Long supersededByPlanId
 ) {
+
+    public WorkoutPlanResponse(Long id, String name, String source, String status, String goal,
+            LocalDate startsOn, LocalDate endsOn, Integer durationWeeks, Integer trainingDaysPerWeek,
+            Integer version, List<String> warnings, List<String> assumptions, List<WorkoutPlanDayResponse> days,
+            OffsetDateTime createdAt, OffsetDateTime updatedAt) {
+        this(id,name,source,status,goal,startsOn,endsOn,durationWeeks,trainingDaysPerWeek,version,warnings,
+                assumptions,days,createdAt,updatedAt,"DRAFT".equals(status),null,null,null);
+    }
 
     public record WorkoutPlanDayResponse(
             Long id,

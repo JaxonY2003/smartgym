@@ -39,6 +39,8 @@ import com.jaxon.smart_gym.agent.internal.context.WorkoutConfirmationContextLoad
 import com.jaxon.smart_gym.agent.internal.domain.*;
 import com.jaxon.smart_gym.agent.internal.dto.ConfirmRunRequest;
 import com.jaxon.smart_gym.agent.internal.dto.ConfirmRunResponse;
+import com.jaxon.smart_gym.agent.internal.dto.SendMessageRequest.WorkoutRevisionRef;
+import com.jaxon.smart_gym.agent.internal.mapper.AgentStepMapper;
 import com.jaxon.smart_gym.agent.internal.mapper.AgentRunMapper;
 import com.jaxon.smart_gym.agent.internal.model.*;
 import com.jaxon.smart_gym.agent.internal.model.WorkoutPlanRequirements.EquipmentScope;
@@ -112,6 +114,8 @@ class AgentConfirmationIntegrationTests {
     AvoidedExerciseService avoidedExercises;
     @Autowired
     WorkoutExerciseCandidateLoader candidateLoader;
+    @Autowired
+    WorkoutPlanRevisionService revisions;
     Long user;
     String run;
 
@@ -142,6 +146,211 @@ class AgentConfirmationIntegrationTests {
             jdbc.execute("DROP TRIGGER IF EXISTS " + trigger);
         }
         jdbc.update("UPDATE exercise SET status='ACTIVE', agent_plan_eligible=1, difficulty='BEGINNER' WHERE id=1");
+    }
+
+    @Test
+    void unconfiguredBodyweightPlanCanMoveDayConfirmAndBeRevisedAgain() {
+        assertFalse(userEquipment.getConfiguration(user).configured());
+        long originalId = decide(true).data().createdResources().getFirst().id();
+        var source = revisions.loadSource(user, new WorkoutRevisionRef(originalId, 1));
+        var revision = revisions.buildDraft(source, 3, 4);
+        var requirements = revisions.requirements(user, revision);
+        assertEquals(EquipmentScope.BODYWEIGHT_ONLY, requirements.equipmentScope());
+        assertEquals(List.of(1, 4, 5), requirements.trainingWeekdays());
+        var recheck = realRevisionRecheck(revision, requirements);
+        assertTrue(recheck.allEligible(), recheck::message);
+        persistRevisionRun(revision, requirements, recheck);
+        long revisedId = decide(true).data().createdResources().getFirst().id();
+        assertEquals(List.of(1, 4, 5), workout.getPlan(user, revisedId).days().stream().map(day -> day.dayOfWeek()).toList());
+        assertEquals(originalId, revisedId);
+        assertEquals(1, userPlanCount());
+        assertEquals(2, workout.getPlan(user, originalId).version());
+        assertEquals(1, count("SELECT COUNT(*) FROM workout_plan_revision_history WHERE run_id=? AND save_mode='UPDATE_DRAFT'", run));
+        assertEquals(3, jdbc.queryForObject("SELECT JSON_EXTRACT(before_json,'$.days[1].dayOfWeek') FROM workout_plan_revision_history WHERE run_id=?", Integer.class, run));
+        assertEquals(4, jdbc.queryForObject("SELECT JSON_EXTRACT(after_json,'$.days[1].dayOfWeek') FROM workout_plan_revision_history WHERE run_id=?", Integer.class, run));
+        assertEquals("DRAFT", workout.getPlan(user, revisedId).status());
+        assertFalse(userEquipment.getConfiguration(user).configured());
+        var next = revisions.buildDraft(revisions.loadSource(user,
+                new WorkoutRevisionRef(revisedId, 2)), 4, 6);
+        assertEquals(EquipmentScope.BODYWEIGHT_ONLY, revisions.requirements(user, next).equipmentScope());
+        assertEquals(List.of(1, 6, 5), revisions.requirements(user, next).trainingWeekdays());
+    }
+
+    @Test
+    void profileRevisionStillRequiresEquipmentConfiguration() {
+        prepareEquipmentDraft();
+        long planId = decide(true).data().createdResources().getFirst().id();
+        jdbc.update("DELETE FROM user_equipment_config WHERE user_id=?", user);
+        var revision = revisions.buildDraft(revisions.loadSource(user,
+                new WorkoutRevisionRef(planId, 1)), 3, 4);
+        var requirements = revisions.requirements(user, revision);
+        assertEquals(EquipmentScope.PROFILE, requirements.equipmentScope());
+        var recheck = realRevisionRecheck(revision, requirements);
+        assertEquals(WorkoutExerciseRecheckResult.Status.CONTEXT_NOT_READY, recheck.status());
+        assertTrue(recheck.message().contains("配置可用器械"));
+    }
+
+    @Test
+    void profileRevisionRejectsInsufficientEquipmentAndConfirmationRechecksIt() {
+        prepareEquipmentDraft();
+        long planId = decide(true).data().createdResources().getFirst().id();
+        var revision = revisions.buildDraft(revisions.loadSource(user,
+                new WorkoutRevisionRef(planId, 1)), 3, 4);
+        var requirements = revisions.requirements(user, revision);
+        assertEquals(EquipmentScope.PROFILE, requirements.equipmentScope());
+        var eligible = realRevisionRecheck(revision, requirements);
+        assertTrue(eligible.allEligible());
+        persistRevisionRun(revision, requirements, eligible);
+        userEquipment.replaceConfiguration(user, new ReplaceUserEquipmentRequest(List.of()));
+        var rejected = realRevisionRecheck(revision, requirements);
+        assertEquals(WorkoutExerciseRecheckResult.Status.EXERCISES_REJECTED, rejected.status());
+        assertEquals("EQUIPMENT_NOT_USABLE", rejected.excluded().getFirst().reasonCode());
+        assertTrue(rejected.excluded().getFirst().reason().contains("数量不足"));
+        long before = userPlanCount();
+        assertBusiness("AGENT_CONFIRMATION_CONDITIONS_CHANGED", HttpStatus.CONFLICT, () -> decide(true));
+        assertEquals(before, userPlanCount());
+        assertEquals(0, count("SELECT COUNT(*) FROM workout_plan WHERE confirmed_run_id=?", run));
+    }
+
+    @Test
+    void originalRequirementsLookupDoesNotExposeOtherUsersPlan() {
+        long planId = decide(true).data().createdResources().getFirst().id();
+        var mapper = context.getBean(AgentStepMapper.class);
+        assertEquals(1, mapper.selectWorkoutRequirementsForPlan(user, planId).size());
+        assertTrue(mapper.selectWorkoutRequirementsForPlan(createUser(), planId).isEmpty());
+    }
+
+    @Test
+    void activeRevisionCreatesLinkedDraftThenActivationMovesOldVersionToHistory() {
+        long baseId = decide(true).data().createdResources().getFirst().id();
+        var active = workout.activatePlan(user, baseId);
+        var baseDayId = active.days().getFirst().id();
+        jdbc.update("INSERT INTO workout_session(user_id,plan_id,plan_day_id,started_at,status) VALUES (?,?,?,?,'COMPLETED')",
+                user, baseId, baseDayId, utc(NOW));
+        var revision = prepareRevisionPreview(baseId, 3, 4);
+        assertEquals(WorkoutPlanRevisionDraft.SaveMode.CREATE_REVISION, revision.revision().saveMode());
+        long newId = decide(true).data().createdResources().getFirst().id();
+        assertNotEquals(baseId, newId);
+        assertEquals(baseId, workout.getPlan(user,newId).revisionParentPlanId());
+        assertEquals(baseId, workout.getPlan(user,newId).revisionRootPlanId());
+        assertEquals(List.of(1,3,5), workout.getPlan(user,baseId).days().stream().map(day->day.dayOfWeek()).toList());
+        assertEquals(2, workout.listPlans(user,null,"CURRENT",1,20).total());
+        workout.activatePlan(user,newId);
+        assertEquals("PAUSED", workout.getPlan(user,baseId).status());
+        assertEquals(newId, workout.getPlan(user,baseId).supersededByPlanId());
+        assertEquals(List.of(newId), workout.listPlans(user,null,"CURRENT",1,20).items().stream().map(plan->plan.id()).toList());
+        assertEquals(List.of(baseId), workout.listPlans(user,null,"HISTORY",1,20).items().stream().map(plan->plan.id()).toList());
+        assertEquals(2, workout.listPlans(user,null,"ALL",1,20).total());
+        assertEquals(baseDayId, jdbc.queryForObject("SELECT plan_day_id FROM workout_session WHERE plan_id=?",Long.class,baseId));
+        assertBusiness("WORKOUT_PLAN_SUPERSEDED",HttpStatus.CONFLICT,()->workout.activatePlan(user,baseId));
+        assertBusiness("WORKOUT_PLAN_SUPERSEDED",HttpStatus.CONFLICT,()->workout.updatePlan(user,baseId,
+                new com.jaxon.smart_gym.workout.internal.dto.request.WorkoutPlanUpdateRequest(null,null,"ACTIVE",null,null,null,null)));
+    }
+
+    @Test
+    void usedDraftAndPreviouslyActivatedDraftAreNeverOverwritten() {
+        long baseId = decide(true).data().createdResources().getFirst().id();
+        var original = workout.getPlan(user,baseId);
+        jdbc.update("INSERT INTO workout_session(user_id,plan_id,plan_day_id,started_at,status) VALUES (?,?,?,?,'IN_PROGRESS')",
+                user,baseId,original.days().getFirst().id(),utc(NOW));
+        assertFalse(workout.getPlan(user,baseId).canReviseInPlace());
+        var revision = prepareRevisionPreview(baseId,3,4);
+        assertEquals(WorkoutPlanRevisionDraft.SaveMode.CREATE_REVISION,revision.revision().saveMode());
+        assertNotEquals(baseId,decide(true).data().createdResources().getFirst().id());
+        assertEquals(original.days(),workout.getPlan(user,baseId).days());
+        workout.activatePlan(user,baseId);
+        jdbc.update("UPDATE workout_plan SET status='DRAFT' WHERE id=?",baseId);
+        jdbc.update("DELETE FROM workout_session WHERE plan_id=?",baseId);
+        assertFalse(workout.getPlan(user,baseId).canReviseInPlace());
+    }
+
+    @Test
+    void updatingDraftIsAtomicAndBothCreationAndRevisionConfirmationsStayIdempotent() {
+        String creationRun = run;
+        long baseId = decide(true).data().createdResources().getFirst().id();
+        var before = workout.getPlan(user,baseId);
+        prepareRevisionPreview(baseId,3,4);
+        installFault("RUN");
+        assertThrows(DataAccessException.class,()->decide(true));
+        assertEquals(before.days(),workout.getPlan(user,baseId).days());
+        assertEquals(before.version(),workout.getPlan(user,baseId).version());
+        assertEquals(0,count("SELECT COUNT(*) FROM workout_plan_revision_history WHERE run_id=?",run));
+        jdbc.execute("DROP TRIGGER fail_confirm_run");
+        var saved = decide(true);
+        assertEquals(baseId,saved.data().createdResources().getFirst().id());
+        assertEquals(saved,decide(true));
+        var recovered = service.decide(user,run,request(true),"key-recover-revision","tr_test");
+        assertEquals(baseId,recovered.data().createdResources().getFirst().id());
+        var originalReplay = service.decide(user,creationRun,request(true),"key-recover-creation","tr_test");
+        assertEquals(baseId,originalReplay.data().createdResources().getFirst().id());
+        assertEquals(2,workout.getPlan(user,baseId).version());
+        assertEquals(1,count("SELECT COUNT(*) FROM workout_plan_revision_history WHERE run_id=?",run));
+        assertEquals(before.days().stream().map(day->day.id()).toList(),workout.getPlan(user,baseId).days().stream().map(day->day.id()).toList());
+    }
+
+    @Test
+    void activationAfterDraftPreviewRequiresRegenerationInsteadOfChangingSaveMode() {
+        long baseId=decide(true).data().createdResources().getFirst().id();
+        prepareRevisionPreview(baseId,3,4);
+        workout.activatePlan(user,baseId);
+        assertBusiness("AGENT_CONFIRMATION_CONDITIONS_CHANGED",HttpStatus.CONFLICT,()->decide(true));
+        assertEquals(1,userPlanCount());
+        assertEquals(0,count("SELECT COUNT(*) FROM workout_plan_revision_history WHERE run_id=?",run));
+    }
+
+    @Test
+    void legacyRevisionWithoutSaveModeStillCreatesSeparatePlan() {
+        long baseId=decide(true).data().createdResources().getFirst().id();
+        prepareRevisionPreview(baseId,3,4);
+        jdbc.update("UPDATE agent_run SET draft_json=JSON_REMOVE(draft_json,'$.revision.saveMode') WHERE id=?",run);
+        long newId=decide(true).data().createdResources().getFirst().id();
+        assertNotEquals(baseId,newId);
+        assertEquals(1,workout.getPlan(user,baseId).version());
+        assertEquals(baseId,workout.getPlan(user,newId).revisionParentPlanId());
+    }
+
+    @Test
+    void draftUpdateDoesNotCrossUserBoundary() {
+        long baseId=decide(true).data().createdResources().getFirst().id();
+        prepareRevisionPreview(baseId,3,4);
+        assertBusiness("RESOURCE_NOT_FOUND",HttpStatus.NOT_FOUND,()->service.decide(createUser(),run,request(true),"other-user","tr_test"));
+        assertEquals(1,workout.getPlan(user,baseId).version());
+        assertEquals(0,count("SELECT COUNT(*) FROM workout_plan_revision_history WHERE run_id=?",run));
+    }
+
+    private WorkoutPlanRevisionDraft prepareRevisionPreview(long planId,int from,int to) {
+        var plan=workout.getPlan(user,planId);
+        var revision=revisions.buildDraft(revisions.loadSource(user,new WorkoutRevisionRef(planId,plan.version())),from,to);
+        var requirements=revisions.requirements(user,revision);
+        var recheck=realRevisionRecheck(revision,requirements);
+        assertTrue(recheck.allEligible(),recheck::message);
+        persistRevisionRun(revision,requirements,recheck);
+        return revision;
+    }
+
+    private WorkoutExerciseRecheckResult realRevisionRecheck(WorkoutPlanRevisionDraft revision,
+            WorkoutPlanRequirements requirements) {
+        return readCommittedTransaction().execute(tx -> {
+            var current = confirmationContext.load(user, requirements);
+            assertTrue(current.problems().isEmpty());
+            var ids = revision.workoutPlan().days().stream().flatMap(day -> day.exercises().stream())
+                    .map(WorkoutPlanExerciseRequest::exerciseId).distinct().toList();
+            return revisions.recheckCandidates(current.healthContext(), requirements, ids);
+        });
+    }
+
+    private void persistRevisionRun(WorkoutPlanRevisionDraft revision, WorkoutPlanRequirements requirements,
+            WorkoutExerciseRecheckResult recheck) {
+        String conversation = jdbc.queryForObject("SELECT conversation_id FROM agent_run WHERE id=?", String.class, run);
+        run = "run_" + UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO agent_run(id,conversation_id,user_id,status,draft_type,draft_json,
+                  draft_expires_at,confirmation_status,total_duration_ms)
+                VALUES (?,?,?,'WAITING_CONFIRMATION','WORKOUT_PLAN',?,?,'PENDING',1234)
+                """, run, conversation, user, json.writeValueAsString(revision), utc(NOW.plusSeconds(1800)));
+        step(1, "RESOLVE_WORKOUT_REQUIREMENTS", WorkoutRequirementResolution.ready(requirements, List.of()));
+        step(2, "LOAD_WORKOUT_CANDIDATES", new WorkoutCandidateSelection(
+                WorkoutCandidateSelection.Status.READY, recheck.candidates(), List.of(), null));
     }
 
     @Test
@@ -1678,7 +1887,7 @@ class AgentConfirmationIntegrationTests {
             WorkoutCatalogLockService.class, WorkoutConfirmationContextLoader.class,
             WorkoutConfirmationRevalidator.class, WorkoutExerciseCandidateLoader.class,
             WorkoutExerciseEligibilityEvaluator.class, HealthProfileService.class, UserEquipmentService.class,
-            AvoidedExerciseService.class })
+            AvoidedExerciseService.class, WorkoutPlanRevisionService.class })
     static class TestConfiguration {
         @Bean
         DataSource dataSource() {
@@ -1697,6 +1906,10 @@ class AgentConfirmationIntegrationTests {
             var factory = new MybatisSqlSessionFactoryBean();
             factory.setDataSource(source);
             factory.setConfiguration(configuration);
+            var pagination = new com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor();
+            pagination.addInnerInterceptor(new com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor(
+                    com.baomidou.mybatisplus.annotation.DbType.MYSQL));
+            factory.setPlugins(pagination);
             return factory.getObject();
         }
 

@@ -7,6 +7,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import com.jaxon.smart_gym.media.internal.MediaAssetService;
 import java.util.Set;
 
 import org.springframework.dao.DuplicateKeyException;
@@ -59,10 +61,12 @@ public class AdminCatalogService {
     private static final String FOOD_SOURCE_VERSION = "v1";
 
     private static final RowMapper<AdminCatalogItemResponse> ITEM = (rs, row) -> new AdminCatalogItemResponse(
-            rs.getLong("id"), rs.getString("name"), rs.getString("detail"), rs.getString("status"));
+            rs.getLong("id"), rs.getString("name"), rs.getString("detail"), rs.getString("status"),
+            rs.getObject("cover_asset_id", Long.class), null, null, rs.getObject("agent_plan_eligible", Boolean.class));
     private final AdminStore store;
     private final JdbcTemplate jdbc;
     private final WorkoutCatalogLockService workoutLock;
+    private final MediaAssetService media;
 
     @Transactional(readOnly = true)
     public PageResponse<AdminCatalogItemResponse> list(Catalog catalog, String keyword, String status, int page, int size) {
@@ -77,7 +81,12 @@ public class AdminCatalogService {
             from.append(" AND status=:status");
             params.addValue("status", status);
         }
-        return store.page(fields(catalog), from.toString(), "id DESC", params, ITEM, page, size);
+        var result = store.page(fields(catalog), from.toString(), "id DESC", params, ITEM, page, size);
+        var covers = media.covers(result.items().stream().map(AdminCatalogItemResponse::coverAssetId).filter(Objects::nonNull).toList());
+        return PageResponse.of(result.items().stream().map(item -> {
+            var cover = item.coverAssetId() == null ? MediaAssetService.Cover.EMPTY : covers.getOrDefault(item.coverAssetId(), MediaAssetService.Cover.EMPTY);
+            return new AdminCatalogItemResponse(item.id(), item.name(), item.detail(), item.status(), item.coverAssetId(), cover.coverUrl(), cover.coverUrlExpiresAt(), item.agentPlanEligible());
+        }).toList(), result.page(), result.pageSize(), result.total());
     }
 
     @Transactional(readOnly = true)
@@ -175,14 +184,22 @@ public class AdminCatalogService {
         if (catalog != Catalog.FOODS) workoutLock.lockForMaintenance();
         var item = jdbc.query("SELECT " + fields(catalog) + " FROM " + catalog.table + " WHERE id=? FOR UPDATE", ITEM, id)
                 .stream().findFirst().orElseThrow(() -> missing("目录条目不存在"));
-        if (status.equals(item.status())) return item;
+        if (status.equals(item.status())) {
+            var cover = item.coverAssetId() == null ? MediaAssetService.Cover.EMPTY
+                    : media.covers(List.of(item.coverAssetId())).getOrDefault(item.coverAssetId(), MediaAssetService.Cover.EMPTY);
+            return new AdminCatalogItemResponse(id, item.name(), item.detail(), status, item.coverAssetId(), cover.coverUrl(), cover.coverUrlExpiresAt(), item.agentPlanEligible());
+        }
         jdbc.update("UPDATE " + catalog.table + " SET status=? WHERE id=?", status, id);
         store.audit(actor, "UPDATE_CATALOG_STATUS", catalog.name(), Long.toString(id), trace,
                 Map.of("before", item.status(), "after", status, "reason", reason.strip()));
-        return new AdminCatalogItemResponse(id, item.name(), item.detail(), status);
+        var cover = item.coverAssetId() == null ? MediaAssetService.Cover.EMPTY
+                : media.covers(List.of(item.coverAssetId())).getOrDefault(item.coverAssetId(), MediaAssetService.Cover.EMPTY);
+        return new AdminCatalogItemResponse(id, item.name(), item.detail(), status, item.coverAssetId(), cover.coverUrl(), cover.coverUrlExpiresAt(), item.agentPlanEligible());
     }
 
     private String fields(Catalog catalog) {
-        return "id,name," + catalog.detailColumn + " AS detail,status";
+        return "id,name," + catalog.detailColumn + " AS detail,status,"
+                + (catalog != Catalog.MUSCLES ? "cover_asset_id" : "NULL AS cover_asset_id")
+                + "," + (catalog == Catalog.EXERCISES ? "agent_plan_eligible" : "NULL AS agent_plan_eligible");
     }
 }

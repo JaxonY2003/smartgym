@@ -1,0 +1,488 @@
+/* 「教练的今日处方」弹窗与表单基座（管理后台新版页面使用）
+   只作用于带 .sg-sheet 的 Element Plus 弹窗，不影响其他页面的默认外观。 */
+
+.sg-sheet.el-dialog {
+  --el-dialog-bg-color: var(--sg-surface);
+  padding: 0;
+  border: 1px solid var(--sg-rule-strong);
+  border-radius: 0;
+  background: var(--sg-surface);
+  box-shadow: none;
+  color: var(--sg-ink);
+  font-family: var(--sg-font-body);
+}
+
+.sg-sheet .el-dialog__header {
+  margin: 0;
+  padding: 18px 24px 13px;
+  border-bottom: 2px solid var(--sg-ink);
+}
+
+.sg-sheet .el-dialog__title {
+  color: var(--sg-ink);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+}
+
+.sg-sheet .el-dialog__headerbtn {
+  top: 12px;
+  right: 12px;
+  width: 32px;
+  height: 32px;
+}
+
+.sg-sheet .el-dialog__headerbtn .el-dialog__close {
+  color: var(--sg-ink-3);
+}
+
+.sg-sheet .el-dialog__body {
+  padding: 18px 24px 20px;
+  color: var(--sg-ink-2);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.sg-sheet .el-dialog__footer {
+  padding: 12px 24px 16px;
+  border-top: 1px solid var(--sg-rule);
+}
+
+/* ---------- 表单控件 ---------- */
+
+.sg-sheet .el-form-item {
+  margin-bottom: 14px;
+}
+
+.sg-sheet .el-form-item__label {
+  padding-bottom: 4px;
+  color: var(--sg-ink-3);
+  font-size: 10.5px;
+  font-weight: 400;
+  letter-spacing: 0.05em;
+  line-height: 1.4;
+}
+
+.sg-sheet .el-form-item.is-required .el-form-item__label::before {
+  color: var(--sg-signal);
+}
+
+.sg-sheet .el-input__wrapper,
+.sg-sheet .el-select__wrapper {
+  padding: 1px 10px;
+  border-radius: 0;
+  background: var(--sg-surface);
+  box-shadow: 0 0 0 1px var(--sg-rule-strong) inset;
+}
+
+.sg-sheet .el-textarea__inner {
+  padding: 8px 10px;
+  border-radius: 0;
+  background: var(--sg-surface);
+  box-shadow: 0 0 0 1px var(--sg-rule-strong) inset;
+  color: var(--sg-ink);
+  font-family: var(--sg-font-body);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.sg-sheet .el-input__wrapper.is-focus,
+.sg-sheet .el-select__wrapper.is-focused {
+  box-shadow: 0 0 0 1px var(--sg-ink) inset;
+}
+
+.sg-sheet .el-textarea__inner:focus {
+  box-shadow: 0 0 0 1px var(--sg-ink) inset;
+}
+
+.sg-sheet .el-input__inner,
+.sg-sheet .el-select__placeholder {
+  color: var(--sg-ink);
+  font-size: 12.5px;
+}
+
+.sg-sheet .el-input__count,
+.sg-sheet .el-input__count-inner,
+.sg-sheet .el-textarea .el-input__count {
+  background: transparent;
+  color: var(--sg-ink-3);
+  font-family: var(--sg-font-display);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sg-sheet .el-input-number {
+  width: 100%;
+  max-width: 240px;
+}
+
+.sg-sheet .el-input-number .el-input__wrapper {
+  padding: 1px 6px;
+}
+
+.sg-sheet .el-input-number__decrease,
+.sg-sheet .el-input-number__increase {
+  border-radius: 0;
+  background: var(--sg-paper);
+  color: var(--sg-ink-2);
+}
+
+.sg-sheet .el-checkbox {
+  height: auto;
+  margin-right: 0;
+}
+
+.sg-sheet .el-checkbox__inner {
+  border-radius: 0;
+  border-color: var(--sg-rule-strong);
+}
+
+.sg-sheet .el-checkbox.is-checked .el-checkbox__inner {
+  border-color: var(--sg-ink);
+  background: var(--sg-ink);
+}
+
+.sg-sheet .el-checkbox__label {
+  color: var(--sg-ink-2);
+  font-size: 12px;
+}
+
+.sg-sheet .el-checkbox.is-checked .el-checkbox__label {
+  color: var(--sg-ink);
+}
+
+.sg-sheet .el-checkbox.is-disabled .el-checkbox__label,
+.sg-sheet .el-checkbox.is-disabled .el-checkbox__inner {
+  color: var(--sg-ink-3);
+  opacity: 0.6;
+}
+
+/* ---------- 弹窗内的按钮与提示 ---------- */
+
+.sg-sheet .el-button {
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 0;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.sg-sheet .el-button.is-link {
+  height: auto;
+  padding: 0;
+  color: var(--sg-ink-2);
+  font-size: 11px;
+  text-decoration: underline;
+  text-decoration-color: var(--sg-rule-strong);
+  text-underline-offset: 3px;
+}
+
+.sg-sheet .el-button.is-link:hover {
+  color: var(--sg-signal);
+  text-decoration-color: var(--sg-signal);
+}
+
+.sg-sheet .el-button.is-link.el-button--danger {
+  color: var(--sg-ink-3);
+}
+
+.sg-sheet .el-button--primary {
+  border-color: var(--sg-ink);
+  background: var(--sg-ink);
+  color: var(--sg-surface);
+}
+
+.sg-sheet .el-button--primary:hover,
+.sg-sheet .el-button--primary:focus {
+  border-color: #26332d;
+  background: #26332d;
+  color: var(--sg-surface);
+}
+
+.sg-sheet .el-button--primary.is-disabled,
+.sg-sheet .el-button--primary.is-disabled:hover {
+  border-color: var(--sg-rule-strong);
+  background: var(--sg-rule);
+  color: var(--sg-surface);
+}
+
+.sg-sheet .el-button--danger.is-plain {
+  border-color: var(--sg-signal);
+  background: transparent;
+  color: var(--sg-signal);
+}
+
+.sg-sheet .el-button--danger.is-plain:hover {
+  border-color: var(--sg-signal);
+  background: var(--sg-signal-soft);
+}
+
+.sg-sheet .el-dropdown-link,
+.sg-sheet .el-link {
+  color: var(--sg-ink-2);
+  font-size: 11.5px;
+}
+
+.sg-sheet .el-alert {
+  border-radius: 0;
+  border: 1px solid var(--sg-rule-strong);
+  background: var(--sg-paper);
+}
+
+.sg-sheet .el-alert--error {
+  border-color: var(--sg-signal);
+  background: var(--sg-signal-soft);
+}
+
+.sg-sheet .el-alert--warning {
+  border-color: var(--sg-yellow);
+  background: var(--sg-paper);
+}
+
+.sg-sheet .el-alert__title {
+  color: var(--sg-ink);
+  font-size: 11.5px;
+}
+
+.sg-sheet .el-tag {
+  border-radius: 0;
+  font-size: 10px;
+}
+
+.sg-sheet .el-progress-bar__outer {
+  border-radius: 0;
+  background: var(--sg-paper);
+}
+
+.sg-sheet .el-progress-bar__inner {
+  border-radius: 0;
+  background: var(--sg-ink);
+}
+
+.sg-sheet .el-upload-dragger {
+  border-radius: 0;
+  border-color: var(--sg-rule-strong);
+  background: var(--sg-paper);
+}
+
+.sg-sheet .el-upload-dragger:hover {
+  border-color: var(--sg-ink);
+}
+
+/* ---------- 弹窗内的纸张小节 ---------- */
+
+.sg-sheet .sheet-section {
+  padding: 0 0 14px;
+  margin-bottom: 15px;
+  border-bottom: 1px solid var(--sg-rule);
+}
+
+.sg-sheet .sheet-section:last-of-type {
+  border-bottom: 0;
+  margin-bottom: 0;
+}
+
+.sg-sheet .sheet-section__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.sg-sheet .sheet-section__head h3 {
+  margin: 0;
+  color: var(--sg-ink);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.sg-sheet .sheet-kicker {
+  margin: 0 0 5px;
+  color: var(--sg-ink-3);
+  font-size: 9.5px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.sg-sheet .sheet-note {
+  margin: 0 0 8px;
+  color: var(--sg-ink-3);
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.sg-sheet .sheet-note--warn {
+  color: var(--sg-signal);
+}
+
+.sg-sheet .sheet-error {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--sg-signal);
+  background: var(--sg-signal-soft);
+  color: var(--sg-ink);
+  font-size: 11.5px;
+}
+
+.sg-sheet .text-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--sg-ink-2);
+  font: inherit;
+  font-size: 10.5px;
+  line-height: 1.6;
+  text-decoration: underline;
+  text-decoration-color: var(--sg-rule-strong);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.sg-sheet .text-link:hover {
+  color: var(--sg-ink);
+  text-decoration-color: var(--sg-ink);
+}
+
+.sg-sheet .text-link--danger:hover {
+  color: var(--sg-signal);
+  text-decoration-color: var(--sg-signal);
+}
+
+.sg-sheet .text-link:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.sg-sheet .sheet-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 640px) {
+  .sg-sheet .el-dialog__body {
+    padding: 14px 16px 16px;
+  }
+
+  .sg-sheet .el-dialog__header,
+  .sg-sheet .el-dialog__footer {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+}
+
+/* ---------- 确认框（ElMessageBox 挂在 body 上，用 customClass 挂纸面样式） ---------- */
+
+.sg-messagebox.el-message-box {
+  padding: 18px 20px 16px;
+  border: 1px solid var(--sg-rule-strong);
+  border-radius: 0;
+  background: var(--sg-surface);
+  box-shadow: none;
+}
+
+.sg-messagebox .el-message-box__title {
+  color: var(--sg-ink);
+  font-family: var(--sg-font-body);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.sg-messagebox .el-message-box__content {
+  color: var(--sg-ink-2);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.sg-messagebox .el-message-box__headerbtn .el-message-box__close {
+  color: var(--sg-ink-3);
+}
+
+.sg-messagebox .el-message-box__headerbtn:hover .el-message-box__close {
+  color: var(--sg-signal);
+}
+
+.sg-messagebox .el-message-box__btns {
+  padding-top: 14px;
+}
+
+.sg-messagebox .el-message-box__btns .el-button {
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 0;
+  font-size: 12.5px;
+}
+
+.sg-messagebox .el-message-box__btns .el-button--primary {
+  border-color: var(--sg-ink);
+  background: var(--sg-ink);
+  color: var(--sg-surface);
+}
+
+.sg-messagebox .el-message-box__btns .el-button--primary:hover {
+  border-color: #26332d;
+  background: #26332d;
+}
+
+.sg-messagebox .el-message-box__input .el-textarea__inner {
+  border-radius: 0;
+  box-shadow: 0 0 0 1px var(--sg-rule-strong) inset;
+  color: var(--sg-ink);
+  font-family: var(--sg-font-body);
+  font-size: 12.5px;
+}
+
+.sg-messagebox .el-message-box__input .el-textarea__inner:focus {
+  box-shadow: 0 0 0 1px var(--sg-ink) inset;
+}
+
+.sg-messagebox .el-message-box__errormsg {
+  color: var(--sg-signal);
+  font-size: 10.5px;
+}
+
+/* ---------- 封面上传 ---------- */
+
+/* 组件内样式带 scoped 属性，这里用重复类名提高优先级 */
+.sg-sheet .equipment-cover.equipment-cover {
+  border: 1px solid var(--sg-rule);
+  border-radius: 1px;
+  background: var(--sg-paper);
+}
+
+.sg-sheet .cover-placeholder.cover-placeholder {
+  color: var(--sg-ink-3);
+  font-size: 10px;
+}
+
+.sg-sheet .local-preview {
+  border-radius: 1px;
+  background: var(--sg-paper);
+}
+
+.sg-sheet input[type='file'] {
+  color: var(--sg-ink-2);
+  font-size: 11.5px;
+}
+
+.sg-sheet input[type='file']::file-selector-button {
+  margin-right: 10px;
+  padding: 5px 12px;
+  border: 1px solid var(--sg-rule-strong);
+  border-radius: 1px;
+  background: var(--sg-surface);
+  color: var(--sg-ink);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.sg-sheet input[type='file']::file-selector-button:hover {
+  border-color: var(--sg-ink);
+}

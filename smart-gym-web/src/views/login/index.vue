@@ -66,7 +66,7 @@ async function handleSubmit() {
       await auth.login({ account: form.account, password: form.password })
       ElMessage.success('注册成功')
     }
-    const redirect = (route.query.redirect as string) || '/dashboard'
+    const redirect = (route.query.redirect as string) || '/'
     router.push(redirect)
   } catch (e) {
     const code = (e as { code?: string }).code

@@ -52,6 +52,7 @@ import com.jaxon.smart_gym.workout.internal.service.WorkoutService;
 import org.springframework.transaction.annotation.Isolation;
 
 import com.jaxon.smart_gym.agent.internal.model.WorkoutPlanRequirements;
+import com.jaxon.smart_gym.agent.internal.model.WorkoutPlanRevisionDraft;
 
 import lombok.RequiredArgsConstructor;
 import tools.jackson.databind.JsonNode;
@@ -75,6 +76,7 @@ public class AgentConfirmationService {
     private final NutritionService nutritionService;
     private final MealPlanService mealPlanService;
     private final AvoidedExerciseService avoidedExercises;
+    private final WorkoutPlanRevisionService workoutRevisions;
 
     /**
      * 确认决策核心事务。
@@ -379,6 +381,22 @@ public class AgentConfirmationService {
         String draftJson = run.getDraftJson();
         JsonNode savedDraft = readStoredJson(draftJson, JsonNode.class);
 
+        if (savedDraft.hasNonNull("revision")) {
+            var revisionDraft = readStoredJson(
+                    draftJson,
+                    WorkoutPlanRevisionDraft.class);
+
+            workoutRevisions.verifySource(userId, revisionDraft);
+
+            var validated = loadAndValidateSavedDraft(
+                    run,
+                    revisionDraft.asTrainingDraft());
+
+            confirmationRevalidator.revalidate(userId, validated.draft(), validated.requirements());
+            var planId = workoutRevisions.saveConfirmedRevision(userId, runId, revisionDraft);
+            return List.of(new CreatedResource(AgentDraftType.WORKOUT_PLAN, planId));
+        }
+
         if (savedDraft.hasNonNull("adjustment")) {
             var adjustmentDraft = readStoredJson(draftJson, WorkoutAdjustmentDraft.class);
 
@@ -503,6 +521,8 @@ public class AgentConfirmationService {
     private WorkoutPlan findLinkedPlan(
             Long userId,
             String runId) {
+        var revision = planMapper.selectRevisionResult(userId, runId);
+        if (revision != null) return revision;
         return planMapper.selectOne(
                 new LambdaQueryWrapper<WorkoutPlan>()
                         .eq(WorkoutPlan::getUserId, userId)
@@ -525,6 +545,8 @@ public class AgentConfirmationService {
         if (type == AgentDraftType.MEAL_PLAN) {
             return mealPlanService.findLinkedPlanId(userId, runId, true);
         }
+        var revision = planMapper.selectRevisionResult(userId, runId);
+        if (revision != null) return revision.getId();
         var plan = findLinkedPlan(userId, runId);
         return plan != null && "AGENT".equals(plan.getSource()) ? plan.getId() : null;
     }

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Promotion } from '@element-plus/icons-vue'
+import HomeNav from '@/components/HomeNav.vue'
+import MarkdownText from '@/components/agent/MarkdownText.vue'
 import WorkoutPlanDraftPreview from '@/components/WorkoutPlanDraftPreview.vue'
 import MealRecordDraftPreview from '@/components/MealRecordDraftPreview.vue'
 import MealPlanDraftPreview from '@/components/MealPlanDraftPreview.vue'
@@ -21,6 +22,7 @@ import { ApiError } from '@/utils/request'
 import { formatDateTime } from '@/utils/datetime'
 import type {
   AgentConversation,
+  AgentFeedback,
   AgentDraftType,
   AgentMessage,
   AgentMessageCursorPage,
@@ -29,6 +31,7 @@ import type {
   AgentRunDetail,
   AgentWorkoutPlanDraft,
   WorkoutAdjustmentRef,
+  WorkoutRevisionRef,
   DoneEvent,
   KnowledgeSourceRef,
   PlanPreviewEvent,
@@ -40,6 +43,47 @@ import type {
 
 const conversations = ref<AgentConversation[]>([])
 const currentConversationId = ref<string | null>(null)
+const sidebarOpen = ref(false)
+const isMobile = ref(false)
+const agentIndexEl = ref<HTMLElement | null>(null)
+const indexToggleEl = ref<HTMLButtonElement | null>(null)
+let mobileMedia: MediaQueryList | null = null
+
+function syncViewport() {
+  if (!mobileMedia) return
+  isMobile.value = mobileMedia.matches
+  if (!isMobile.value) sidebarOpen.value = false
+}
+
+function onGlobalKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !sidebarOpen.value) return
+  sidebarOpen.value = false
+  nextTick(() => indexToggleEl.value?.focus())
+}
+
+watch(sidebarOpen, async (open) => {
+  if (!isMobile.value) return
+  await nextTick()
+  if (open) agentIndexEl.value?.focus()
+  else indexToggleEl.value?.focus()
+})
+
+const currentConversation = computed(
+  () => conversations.value.find((conversation) => conversation.id === currentConversationId.value) ?? null,
+)
+
+function conversationDate(iso: string) {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  const now = new Date()
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const target = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
+  const days = Math.round((today - target) / 86400000)
+  if (days <= 0) return '今天'
+  if (days === 1) return '昨天'
+  return `${date.getMonth() + 1} 月 ${date.getDate()} 日`
+}
+
 const conversationStatus = ref<AgentConversation['status']>('ACTIVE')
 const listLoading = ref(false)
 const listError = ref(false)
@@ -68,6 +112,10 @@ function resetEarlierHistory() {
 let disposed = false
 const auth = useAuthStore()
 let authVersion = 0
+const revisionOpening = ref(false)
+const revisionRestoring = ref(false)
+let revisionRestoreVersion = 0
+const revisionContext = ref<(WorkoutRevisionRef & { conversationId: string; ownerId: number }) | null>(null)
 
 function isCurrentOwner(ownerId: number, version: number): boolean {
   return !disposed && auth.isLoggedIn && auth.user?.id === ownerId && authVersion === version
@@ -97,9 +145,13 @@ async function loadConversations(page = 1) {
   }
 }
 
-function clearConversation() {
+function clearConversation(preserveRevisionEntry = false) {
+  if (preserveRevisionEntry) revisionContext.value = null
+  else clearRevisionContext()
   runRecovery.stopAll()
   historyRequestVersion++
+  revisionRestoreVersion++
+  revisionRestoring.value = false
   resetEarlierHistory()
   historyLoading.value = false
   currentConversationId.value = null
@@ -195,18 +247,39 @@ async function manageConversation(conversation: AgentConversation, action: 'rena
   }
 }
 
-async function selectConversation(id: string) {
+async function selectConversation(id: string, knownConversation?: AgentConversation) {
   if (changingConversation.value) return
   if (streaming.value) {
     ElMessage.warning('当前对话正在进行中，请稍候切换')
     return
   }
+  if (revisionContext.value?.conversationId !== id) clearRevisionContext()
   runRecovery.stopAll()
   currentConversationId.value = id
   if (route.query.adjustmentConversation && conversationStatus.value === 'ACTIVE') void rememberAdjustmentConversation(id)
   messages.value = []
-  if (!await loadHistory(id) && currentConversationId.value === id && !disposed) {
-    ElMessage.warning('消息历史加载失败，请重新选择会话重试')
+  const restoreVersion = ++revisionRestoreVersion
+  const ownerId = auth.user?.id
+  const ownerVersion = authVersion
+  const isCurrent = () => !disposed && currentConversationId.value === id
+    && restoreVersion === revisionRestoreVersion && ownerId !== undefined && isCurrentOwner(ownerId, ownerVersion)
+  revisionRestoring.value = true
+  try {
+    const [history, detail] = await Promise.allSettled([
+      loadHistory(id), knownConversation ? Promise.resolve(knownConversation) : agentApi.getConversation(id),
+    ])
+    if (!isCurrent()) return
+    if (history.status === 'rejected' || !history.value) ElMessage.warning('消息历史加载失败，请重新选择会话重试')
+    if (detail.status === 'fulfilled' && detail.value.id === id) {
+      const revision = detail.value.status === 'ACTIVE' ? detail.value.workoutRevision : null
+      revisionContext.value = revision && positiveRouteId(String(revision.planId)) && positiveRouteId(String(revision.planVersion))
+        ? { ...revision, conversationId: id, ownerId: ownerId! } : null
+    } else {
+      clearRevisionContext()
+      ElMessage.warning('会话状态暂时无法恢复，请重新选择会话重试')
+    }
+  } finally {
+    if (restoreVersion === revisionRestoreVersion) revisionRestoring.value = false
   }
 }
 
@@ -250,11 +323,12 @@ async function loadHistory(conversationId: string): Promise<boolean> {
         text: message.content,
         done: true,
         messageId: message.role === 'ASSISTANT' ? message.id : undefined,
+        feedback: message.feedback,
       }
       const run = message.runId ? runs.get(message.runId) : undefined
       if (message.role === 'ASSISTANT' && run) {
         applyRunDetail(chatMessage, run)
-        if (run.status === 'FAILED') chatMessage.text = `⚠️ ${errorMessageOf(run.errorCode ?? undefined)}`
+        if (run.status === 'FAILED') chatMessage.text = `⚠️ ${errorMessageOf(run.errorCode ?? undefined, run.errorMessage)}`
       }
       restored.push(chatMessage)
       // 助手消息尚未保存时，用户消息的 runId 也能恢复运行中或失败状态。
@@ -263,7 +337,7 @@ async function loadHistory(conversationId: string): Promise<boolean> {
           id: `recovered_${run.runId}`,
           runId: run.runId,
           role: 'ASSISTANT',
-          text: run.status === 'FAILED' ? `⚠️ ${errorMessageOf(run.errorCode ?? undefined)}` : '',
+          text: run.status === 'FAILED' ? `⚠️ ${errorMessageOf(run.errorCode ?? undefined, run.errorMessage)}` : '',
           done: run.status !== 'RUNNING',
         }
         applyRunDetail(placeholder, run)
@@ -372,24 +446,26 @@ async function loadEarlierHistory() {
         existing.sequenceNo = item.sequenceNo
         existing.text = item.content
         if (item.role === 'ASSISTANT') existing.messageId = item.id
+        if (item.feedback) existing.feedback = item.feedback
         continue
       }
       const message: ChatMessage = {
         id: item.id, sequenceNo: item.sequenceNo, runId: item.runId ?? undefined,
         role: item.role, text: item.content, done: true,
         messageId: item.role === 'ASSISTANT' ? item.id : undefined,
+        feedback: item.feedback,
       }
       const run = item.runId ? runs.get(item.runId) : undefined
       if (item.role === 'ASSISTANT' && run) {
         applyRunDetail(message, run)
-        if (run.status === 'FAILED') message.text = `⚠️ ${errorMessageOf(run.errorCode ?? undefined)}`
+        if (run.status === 'FAILED') message.text = `⚠️ ${errorMessageOf(run.errorCode ?? undefined, run.errorMessage)}`
       }
       restored.push(message)
       byId.set(item.id, message)
       if (item.role === 'USER' && run && !assistantRunIds.has(run.runId)) {
         const placeholder: ChatMessage = {
           id: `recovered_${run.runId}`, runId: run.runId, role: 'ASSISTANT',
-          text: run.status === 'FAILED' ? `⚠️ ${errorMessageOf(run.errorCode ?? undefined)}` : '',
+          text: run.status === 'FAILED' ? `⚠️ ${errorMessageOf(run.errorCode ?? undefined, run.errorMessage)}` : '',
           done: run.status !== 'RUNNING',
         }
         applyRunDetail(placeholder, run)
@@ -437,10 +513,13 @@ async function newConversation() {
       resetConversationList('ACTIVE')
       void loadConversations()
     }
+    clearRevisionContext()
     conversations.value.unshift(conv)
     currentConversationId.value = conv.id
     if (route.query.adjustmentConversation) void rememberAdjustmentConversation(conv.id)
     historyRequestVersion++
+    revisionRestoreVersion++
+    revisionRestoring.value = false
     historyLoading.value = false
     messages.value = []
   } catch {
@@ -482,6 +561,7 @@ interface ChatMessage {
     mealRecord?: AgentMealRecordDraft
     workoutMealLink?: PlanPreviewEvent['draft']['workoutMealLink']
     adjustment?: PlanPreviewEvent['draft']['adjustment']
+    revision?: PlanPreviewEvent['draft']['revision']
     mealPlan?: AgentMealPlanDraft
     workoutPlan?: AgentWorkoutPlanDraft
     workoutPlanSummary?: string
@@ -489,13 +569,50 @@ interface ChatMessage {
     expiresAt: string
   }
   /** 反馈 */
-  rating?: number
+  feedback?: AgentFeedback | null
   messageId?: string
 }
 
 const messages = ref<ChatMessage[]>([])
 const inputText = ref('')
+const composerEl = ref<HTMLTextAreaElement | null>(null)
+
+function resizeComposer() {
+  const el = composerEl.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = `${Math.min(el.scrollHeight, 168)}px`
+}
+
+watch(inputText, () => nextTick(resizeComposer))
+let inputComposing = false
+let compositionEndedAt = Number.NEGATIVE_INFINITY
+
+function onInputCompositionStart() {
+  inputComposing = true
+}
+
+function onInputCompositionEnd() {
+  inputComposing = false
+  compositionEndedAt = performance.now()
+}
+
+function onInputKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return
+  // 部分输入法在 compositionend 后才派发确认候选词的 Enter。
+  if (inputComposing || event.isComposing || event.keyCode === 229
+      || performance.now() - compositionEndedAt < 50) return
+  event.preventDefault()
+  if (!event.repeat) void sendMessage()
+}
+
 const streaming = ref(false)
+const chatStatus = computed(() => {
+  if (streaming.value) return '正在回答'
+  if (historyLoading.value) return '正在加载'
+  return conversationStatus.value === 'ARCHIVED' ? '已归档' : '在线'
+})
+
 let abortController: AbortController | null = null
 /** 取得服务端任务编号后，才允许结束实时接收并查询原任务。 */
 const activeStreamRunId = ref<string | null>(null)
@@ -545,6 +662,13 @@ function scrollToEnd(force = false) {
 }
 
 onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    mobileMedia = window.matchMedia('(max-width: 900px)')
+    syncViewport()
+    mobileMedia.addEventListener('change', syncViewport)
+  }
+  if (typeof document !== 'undefined') document.addEventListener('keydown', onGlobalKeydown)
+  nextTick(resizeComposer)
   if (typeof ResizeObserver !== 'undefined' && messagesContentEl.value) {
     // 草稿内动作名称等异步内容改变高度时，继续保持当前阅读锚点。
     historyResizeObserver = new ResizeObserver(restoreReadingAnchor)
@@ -560,6 +684,7 @@ async function ensureConversation(isCurrent: () => boolean): Promise<string | nu
   try {
     const conv = await agentApi.createConversation()
     if (!isCurrent()) return null
+    clearRevisionContext()
     conversations.value.unshift(conv)
     currentConversationId.value = conv.id
     return conv.id
@@ -571,7 +696,7 @@ async function ensureConversation(isCurrent: () => boolean): Promise<string | nu
 async function sendMessage(text?: string, workoutAdjustment?: WorkoutAdjustmentRef) {
   const content = (text ?? inputText.value).trim()
   const ownerId = auth.user?.id
-  if (!content || streaming.value || historyLoading.value || disposed || !auth.isLoggedIn || ownerId === undefined
+  if (!content || revisionOpening.value || revisionRestoring.value || streaming.value || historyLoading.value || disposed || !auth.isLoggedIn || ownerId === undefined
     || conversationStatus.value === 'ARCHIVED' || changingConversation.value) return
 
   // 在第一个 await 前占用发送状态；每次提交独立记录 Run 和请求身份。
@@ -618,6 +743,10 @@ async function sendMessage(text?: string, workoutAdjustment?: WorkoutAdjustmentR
         date: [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-'),
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         workoutAdjustment,
+        workoutRevision: !workoutAdjustment && revisionContext.value?.conversationId === conversationId
+          && revisionContext.value.ownerId === ownerId
+          ? { planId: revisionContext.value.planId, planVersion: revisionContext.value.planVersion }
+          : undefined,
       },
     }
     let reusedRun = false
@@ -669,11 +798,11 @@ async function sendMessage(text?: string, workoutAdjustment?: WorkoutAdjustmentR
         if (!canConsume()) return
         rememberRun(event.runId)
         activeStreamRunId.value = null
-        assistant.text += `${assistant.text ? '\n\n' : ''}⚠️ ${errorMessageOf(event.code)}`
+        assistant.text += `${assistant.text ? '\n\n' : ''}⚠️ ${errorMessageOf(event.code, event.message)}`
         assistant.done = true
         assistant.statusMessage = undefined
         runRecovery.stop(event.runId)
-        ElMessage.error(errorMessageOf(event.code))
+        ElMessage.error(errorMessageOf(event.code, event.message))
       },
       onDone(event: DoneEvent) {
         if (!canConsume()) return
@@ -692,6 +821,9 @@ async function sendMessage(text?: string, workoutAdjustment?: WorkoutAdjustmentR
       // SSE 消费已经结束后才交接给 GET；正常流式输出期间不轮询同一 Run。
       if (runId) handOffToRunRecovery()
       else assistant.text += `${assistant.text ? '\n\n' : ''}连接已断开，暂未获取到任务编号，请重新打开会话查看。`
+    } else if (runId && !assistant.text.trim() && !assistant.preview) {
+      // done 只表示任务结束；正文缺失时从已落库结果恢复，不能留下空白消息。
+      handOffToRunRecovery()
     }
   } catch (error) {
     if (!isCurrent() || !assistantMsg) return
@@ -734,6 +866,7 @@ function applyPlanPreview(message: ChatMessage, event: PlanPreviewEvent) {
     assumptions: event.draft.assumptions ?? [],
     workoutPlan: event.draft.workoutPlan,
     adjustment: event.draft.adjustment,
+    revision: event.draft.revision,
     exercisePreference: event.draft.exercisePreference,
     mealRecord: event.draft.mealRecord,
     workoutMealLink: event.draft.workoutMealLink,
@@ -867,12 +1000,13 @@ function applyRecoveredResult(run: AgentRunDetail, stored?: RecoveredRunMessages
   message.statusMessage = undefined
   message.recoveryPhase = undefined
   message.recoveryNotice = undefined
-  if (run.status === 'FAILED') message.text = `⚠️ ${errorMessageOf(run.errorCode ?? undefined)}`
+  if (run.status === 'FAILED') message.text = `⚠️ ${errorMessageOf(run.errorCode ?? undefined, run.errorMessage)}`
   else if (stored) {
     message.id = stored.assistant.id
     message.messageId = stored.assistant.id
     message.sequenceNo = stored.assistant.sequenceNo
     message.text = stored.assistant.content
+    if (stored.assistant.feedback) message.feedback = stored.assistant.feedback
   }
   if (stored?.user) {
     const localUser = messages.value.find((item) => item.role === 'USER' && item.runId === run.runId)
@@ -938,14 +1072,15 @@ function retryRunRecovery(message: ChatMessage) {
   if (currentConversationId.value && message.runId) startRunRecovery(currentConversationId.value, message.runId)
 }
 
-watch(() => auth.isLoggedIn ? auth.user?.id ?? null : null, (ownerId) => {
+watch(() => auth.isLoggedIn ? auth.user?.id ?? null : null, (ownerId, previousOwnerId) => {
   authVersion++
   abortController?.abort()
   abortController = null
   activeStreamRunId.value = null
   backgroundHandoffPending.value = false
   streaming.value = false
-  clearConversation()
+  // 首次读取登录信息时保留入口；登出或切换已有账号时清除绑定。
+  clearConversation(previousOwnerId === null && ownerId !== null)
   resetConversationList('ACTIVE')
   changingConversation.value = false
   confirmationReady.value = ownerId !== null
@@ -962,6 +1097,7 @@ function confirmationError(msg: ChatMessage): string {
     return '无法访问该草稿的确认服务，请刷新会话；若仍失败，请联系管理员。'
   }
   if (code === 'AGENT_CONFIRMATION_CONDITIONS_CHANGED') {
+    if (msg.preview?.revision) return '原计划或训练条件已变化，本次未保存。请返回原计划详情重新发起调整。'
     if (msg.preview?.adjustment) return '原计划或训练条件已变化，请回到训练记录重新生成调整草稿。'
     if (msg.preview?.draftType === 'MEAL_RECORD') return '食物条目或营养数据已变化，请重新预览。'
     if (msg.preview?.draftType === 'MEAL_PLAN') return '食物数据或饮食限制已变化，请重新生成饮食计划。'
@@ -1006,6 +1142,31 @@ async function handleConfirm(msg: ChatMessage, accepted: boolean) {
   }
 }
 
+function previewStatus(msg: ChatMessage) {
+  const state = confirmationState(msg)
+  if (state.outcome === 'CONFIRMED') return { text: '已保存', tone: 'done' }
+  if (state.outcome === 'REJECTED') return { text: '已拒绝', tone: 'muted' }
+  if (state.outcome === 'EXPIRED') return { text: '已过期', tone: 'muted' }
+  if (state.phase === 'submitting') return { text: '提交中', tone: 'busy' }
+  if (state.phase === 'checking') return { text: '核实中', tone: 'busy' }
+  if (state.unresolved) return { text: '结果待核实', tone: 'alert' }
+  if (msg.preview?.requiresConfirmation) return { text: '待确认', tone: 'pending' }
+  return { text: '已结束', tone: 'muted' }
+}
+
+function mealLinkDayLabel(link: NonNullable<ChatMessage['preview']>['workoutMealLink']) {
+  if (!link) return ''
+  if (link.dayType === 'TRAINING_DAY') {
+    return `训练日${link.estimatedMinutes ? `（预计 ${link.estimatedMinutes} 分钟）` : ''}`
+  }
+  if (link.dayType === 'REST_DAY') return '休息日'
+  return '当天不在本次训练计划日期内'
+}
+
+function retryAccepted(msg: ChatMessage): boolean {
+  return confirmationState(msg).attempt?.payload.accepted ?? true
+}
+
 function savedPlanLocation(msg: ChatMessage) {
   const plan = confirmationState(msg).createdResources.find((resource) => resource.type === 'WORKOUT_PLAN')
   return { path: '/workout-plan', query: plan ? { planId: String(plan.id) } : {} }
@@ -1036,30 +1197,112 @@ const feedbackTarget = ref<ChatMessage | null>(null)
 const feedbackRating = ref(5)
 const feedbackComment = ref('')
 const feedbackSaving = ref(false)
+const feedbackError = ref('')
+const feedbackTexts = ['很不满意', '不太满意', '一般', '比较满意', '非常满意']
+const feedbackPanel = ref<HTMLElement | null>(null)
+let feedbackReturnFocus: HTMLElement | null = null
 
-function openFeedback(msg: ChatMessage) {
-  feedbackTarget.value = msg
+watch(feedbackVisible, async (open) => {
+  if (open) {
+    await nextTick()
+    feedbackPanel.value?.focus()
+  } else if (feedbackReturnFocus?.isConnected) {
+    feedbackReturnFocus.focus()
+    feedbackReturnFocus = null
+  }
+})
+let feedbackVersion = 0
+let feedbackController: AbortController | null = null
+
+function resetFeedback() {
+  feedbackVersion++
+  feedbackController?.abort()
+  feedbackController = null
+  feedbackSaving.value = false
+  feedbackVisible.value = false
+  feedbackTarget.value = null
   feedbackRating.value = 5
   feedbackComment.value = ''
+  feedbackError.value = ''
+}
+
+watch([currentConversationId, () => auth.isLoggedIn ? auth.user?.id ?? null : null], resetFeedback, { flush: 'sync' })
+
+function openFeedback(msg: ChatMessage) {
+  if (feedbackSaving.value || !msg.done || msg.role !== 'ASSISTANT' || !msg.messageId
+    || !auth.isLoggedIn || !messages.value.includes(msg)
+    || (conversationStatus.value === 'ARCHIVED' && !msg.feedback)) return
+  resetFeedback()
+  feedbackTarget.value = msg
+  feedbackReturnFocus = typeof document !== 'undefined' && typeof HTMLElement !== 'undefined'
+    && document.activeElement instanceof HTMLElement ? document.activeElement : null
+  feedbackRating.value = msg.feedback?.rating ?? 5
+  feedbackComment.value = msg.feedback?.comment ?? ''
   feedbackVisible.value = true
 }
 
 async function submitFeedback() {
-  if (!feedbackTarget.value?.messageId || !currentConversationId.value) return
+  const target = feedbackTarget.value
+  const conversationId = currentConversationId.value
+  const ownerId = auth.user?.id
+  if (feedbackSaving.value || !feedbackVisible.value || !target?.messageId || target.feedback || !conversationId
+    || !auth.isLoggedIn || ownerId === undefined || conversationStatus.value !== 'ACTIVE') return
+  if (!Number.isInteger(feedbackRating.value) || feedbackRating.value < 1 || feedbackRating.value > 5) {
+    feedbackError.value = '请选择 1～5 星评分'
+    return
+  }
+  if (feedbackComment.value.length > 200) {
+    feedbackError.value = '补充说明最多 200 字'
+    return
+  }
+  const ownerVersion = authVersion
+  const version = ++feedbackVersion
+  const controller = new AbortController()
+  feedbackController = controller
+  const messageId = target.messageId
+  const payload = { messageId, rating: feedbackRating.value, comment: feedbackComment.value.trim() || undefined }
+  const isCurrent = () => isCurrentOwner(ownerId, ownerVersion)
+    && currentConversationId.value === conversationId && version === feedbackVersion
+  const applySaved = (saved: AgentFeedback) => {
+    if (!isCurrent()) return
+    target.feedback = saved
+    const current = messages.value.find((item) => item.messageId === messageId)
+    if (current) current.feedback = saved
+    feedbackTarget.value = current ?? target
+    feedbackRating.value = saved.rating
+    feedbackComment.value = saved.comment ?? ''
+  }
+  feedbackError.value = ''
   feedbackSaving.value = true
   try {
-    await agentApi.submitFeedback(currentConversationId.value, {
-      messageId: feedbackTarget.value.messageId,
-      rating: feedbackRating.value,
-      comment: feedbackComment.value || undefined,
-    })
-    feedbackTarget.value.rating = feedbackRating.value
+    const saved = await agentApi.submitFeedback(conversationId, payload, { signal: controller.signal })
+    if (!isCurrent()) return
+    applySaved(saved)
     ElMessage.success('感谢你的反馈')
     feedbackVisible.value = false
-  } catch {
-    // 拦截器已提示
+  } catch (error) {
+    if (!isCurrent()) return
+    if (error instanceof ApiError && error.code === 'AGENT_FEEDBACK_ALREADY_SUBMITTED') {
+      try {
+        const saved = await agentApi.getFeedback(conversationId, messageId, { signal: controller.signal })
+        if (!isCurrent()) return
+        if (saved) {
+          applySaved(saved)
+          ElMessage.info('该回答已评价，已加载之前的评价')
+          return
+        }
+      } catch {
+        if (!isCurrent()) return
+      }
+      feedbackError.value = '该回答已评价，请重新打开会话查看；暂不支持修改'
+    } else {
+      feedbackError.value = error instanceof ApiError ? errorMessageOf(error.code) : '评价提交失败，请重试'
+    }
   } finally {
-    feedbackSaving.value = false
+    if (isCurrent()) {
+      feedbackSaving.value = false
+      feedbackController = null
+    }
   }
 }
 
@@ -1087,6 +1330,103 @@ function positiveRouteId(value: unknown): number | undefined {
   return Number.isSafeInteger(id) ? id : undefined
 }
 
+const revisionQueryKeys = ['revisionPlanId', 'revisionPlanVersion', 'revisionConversation', 'revisionOwner'] as const
+
+function clearRevisionContext() {
+  revisionContext.value = null
+  if (!revisionQueryKeys.some((key) => route.query[key] !== undefined)) return
+  const query = { ...route.query }
+  for (const key of revisionQueryKeys) delete query[key]
+  void router.replace({ query })
+}
+
+async function exitRevision() {
+  if (streaming.value || changingConversation.value || revisionRestoring.value) return
+  const context = revisionContext.value
+  if (!context) return
+  const ownerVersion = authVersion
+  changingConversation.value = true
+  try {
+    await agentApi.dismissWorkoutRevision(context.conversationId)
+    if (isCurrentOwner(context.ownerId, ownerVersion) && currentConversationId.value === context.conversationId) {
+      clearRevisionContext()
+    }
+  } catch {
+    if (isCurrentOwner(context.ownerId, ownerVersion)) ElMessage.error('退出计划调整失败，请重试')
+  } finally {
+    changingConversation.value = false
+  }
+}
+
+function revisionWeekday(day: number): string {
+  return ['周一', '周二', '周三', '周四', '周五', '周六', '周日'][day - 1] ?? '未知星期'
+}
+
+async function openRevisionFromRoute(): Promise<boolean> {
+  if (!revisionQueryKeys.some((key) => route.query[key] !== undefined)) return false
+  const planId = positiveRouteId(route.query.revisionPlanId)
+  const planVersion = positiveRouteId(route.query.revisionPlanVersion)
+  const ownerId = auth.user?.id
+  const savedConversation = route.query.revisionConversation
+  const savedOwner = positiveRouteId(route.query.revisionOwner)
+  const ownerVersion = authVersion
+  const historyVersion = historyRequestVersion
+  const stillOpening = () => ownerId !== undefined && isCurrentOwner(ownerId, ownerVersion)
+    && historyVersion === historyRequestVersion && !streaming.value && !changingConversation.value
+  if (!planId || !planVersion || ownerId === undefined
+    || route.query.workoutSessionId !== undefined || route.query.workoutFeedbackId !== undefined
+    || (savedConversation !== undefined && (typeof savedConversation !== 'string'
+      || !/^conv_[a-f0-9]{32}$/.test(savedConversation) || savedOwner !== ownerId))
+    || (savedConversation === undefined && route.query.revisionOwner !== undefined)) {
+    clearRevisionContext()
+    ElMessage.warning('计划调整链接无效或账号已变化，请从计划详情重新发起')
+    return true
+  }
+  revisionOpening.value = true
+  try {
+    let id: string
+    if (typeof savedConversation === 'string') {
+      // 由服务端验证会话归属，URL 中的 owner 仅用于防止账号切换后误恢复。
+      const conversation = await agentApi.getConversation(savedConversation)
+      if (!stillOpening()) return true
+      if (conversation.status !== conversationStatus.value) {
+        resetConversationList(conversation.status)
+        void loadConversations()
+      }
+      await selectConversation(conversation.id, conversation)
+      if (!isCurrentOwner(ownerId, ownerVersion) || currentConversationId.value !== conversation.id) return true
+      if (conversation.status !== 'ACTIVE') {
+        clearRevisionContext()
+        ElMessage.warning('该对话已归档，请从计划详情重新发起调整')
+        return true
+      }
+      id = conversation.id
+    } else {
+      // 每次从计划详情发起时创建独立会话，避免“周五”等短句误用旧任务。
+      const conversation = await agentApi.createConversation()
+      if (!stillOpening()) return true
+      conversations.value.unshift(conversation)
+      currentConversationId.value = conversation.id
+      messages.value = []
+      id = conversation.id
+    }
+    revisionContext.value = { planId, planVersion, conversationId: id, ownerId }
+    const query = { ...route.query }
+    delete query.q
+    delete query.adjustmentConversation
+    await router.replace({ query: { ...query, revisionPlanId: String(planId), revisionPlanVersion: String(planVersion),
+      revisionConversation: id, revisionOwner: String(ownerId) } })
+  } catch {
+    if (isCurrentOwner(ownerId, ownerVersion)) {
+      clearRevisionContext()
+      ElMessage.warning('计划调整对话暂时无法打开，请从计划详情重试')
+    }
+  } finally {
+    revisionOpening.value = false
+  }
+  return true
+}
+
 function clearAdjustmentConversation() {
   if (route.query.adjustmentConversation === undefined) return
   const query = { ...route.query }
@@ -1107,6 +1447,7 @@ onMounted(async () => {
   }
   if (disposed) return
   loadConversations()
+  if (await openRevisionFromRoute()) return
   const { workoutSessionId, workoutFeedbackId, q, adjustmentConversation, ...otherQuery } = route.query
   if (workoutSessionId !== undefined || workoutFeedbackId !== undefined) {
     const sessionId = positiveRouteId(workoutSessionId)
@@ -1145,6 +1486,10 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   disposed = true
+  if (typeof document !== 'undefined') document.removeEventListener('keydown', onGlobalKeydown)
+  mobileMedia?.removeEventListener('change', syncViewport)
+  mobileMedia = null
+  resetFeedback()
   historyResizeObserver?.disconnect()
   earlierHistoryController?.abort()
   historyRequestVersion++
@@ -1155,812 +1500,2127 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="agent-page">
-    <!-- 会话侧栏 -->
-    <aside class="conv-panel">
-      <el-button type="primary" class="new-btn" :disabled="changingConversation" @click="newConversation">新的咨询</el-button>
-      <div class="conv-filters" aria-label="会话列表">
-        <el-button
-          size="small" :type="conversationStatus === 'ACTIVE' ? 'primary' : 'default'"
-          :aria-pressed="conversationStatus === 'ACTIVE'" :disabled="streaming || changingConversation"
-          @click="switchConversationList('ACTIVE')"
-        >当前会话</el-button>
-        <el-button
-          size="small" :type="conversationStatus === 'ARCHIVED' ? 'primary' : 'default'"
-          :aria-pressed="conversationStatus === 'ARCHIVED'" :disabled="streaming || changingConversation"
-          @click="switchConversationList('ARCHIVED')"
-        >已归档</el-button>
-      </div>
-      <div class="conv-list" :aria-busy="listLoading">
-        <div v-for="c in conversations" :key="c.id" class="conv-row">
+  <div class="sg-home agent-page">
+    <HomeNav />
+
+    <div class="agent-shell">
+      <div v-if="sidebarOpen" class="index-scrim" aria-hidden="true" @click="sidebarOpen = false"></div>
+
+      <aside
+        id="agent-conversations" ref="agentIndexEl" class="agent-index" :class="{ 'is-open': sidebarOpen }"
+        :inert="isMobile && !sidebarOpen ? true : undefined"
+        :aria-hidden="isMobile && !sidebarOpen ? 'true' : undefined"
+        tabindex="-1" aria-label="会话记录"
+      >
+        <header class="index-head">
+          <div>
+            <h2 class="index-head__title">会话记录</h2>
+            <p class="index-head__meta">{{ conversations.length }} 段对话</p>
+          </div>
+          <button type="button" class="index-head__close" aria-label="关闭会话记录" @click="sidebarOpen = false">×</button>
+        </header>
+
+        <button type="button" class="new-consult" :disabled="changingConversation" @click="newConversation(); sidebarOpen = false">
+          新的咨询
+        </button>
+
+        <div class="index-filters" role="group" aria-label="会话状态">
           <button
-            class="conv-item" :class="{ active: c.id === currentConversationId }" :title="c.title"
-            :disabled="changingConversation" @click="selectConversation(c.id)"
-          >
-            <span class="conv-title">{{ c.title }}</span>
-          </button>
-          <el-dropdown trigger="click" :disabled="streaming || changingConversation"
-            @command="manageConversation(c, $event)"
-          >
-            <el-button text class="conv-menu" :aria-label="`管理会话：${c.title}`" :disabled="streaming || changingConversation">⋯</el-button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item command="rename">重命名</el-dropdown-item>
-                <el-dropdown-item v-if="c.status === 'ACTIVE'" command="archive">归档</el-dropdown-item>
-                <el-dropdown-item v-else command="restore">恢复</el-dropdown-item>
-                <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
+            type="button" class="index-filter" :class="{ 'is-active': conversationStatus === 'ACTIVE' }"
+            :aria-pressed="conversationStatus === 'ACTIVE'" :disabled="streaming || changingConversation"
+            @click="switchConversationList('ACTIVE')"
+          >进行中</button>
+          <button
+            type="button" class="index-filter" :class="{ 'is-active': conversationStatus === 'ARCHIVED' }"
+            :aria-pressed="conversationStatus === 'ARCHIVED'" :disabled="streaming || changingConversation"
+            @click="switchConversationList('ARCHIVED')"
+          >已归档</button>
         </div>
-        <el-button v-if="listError" text size="small" @click="loadConversations()">加载失败，点击重试</el-button>
-        <p v-else-if="conversations.length === 0 && !listLoading" class="conv-empty">
-          {{ conversationStatus === 'ARCHIVED' ? '暂无归档会话' : '暂无历史会话' }}
-        </p>
-        <el-button v-if="!listError && listPage < listTotalPages" text size="small"
-          :loading="listLoading" @click="loadConversations(listPage + 1)"
-        >加载更多</el-button>
-      </div>
-    </aside>
 
-    <!-- 聊天主区 -->
-    <main class="chat-panel">
-      <div ref="messagesEl" class="messages" v-loading="historyLoading" @scroll="onMessageScroll">
-        <div ref="messagesContentEl" class="messages-content">
-        <div v-if="currentConversationId && !historyLoading && (hasEarlierHistory || earlierHistoryError)" class="history-toolbar">
-          <el-button text :loading="earlierHistoryLoading" :disabled="streaming || changingConversation"
-            @click="loadEarlierHistory"
-          >{{ earlierHistoryError ? '加载失败，点击重试' : '加载更早消息' }}</el-button>
-        </div>
-        <p v-else-if="currentConversationId && !historyLoading && messages.length" class="history-start">已到达会话开头</p>
-        <!-- 空状态：快捷提问 -->
-        <div v-if="conversationStatus === 'ARCHIVED' && !currentConversationId" class="welcome">
-          <p>选择一段已归档的对话查看历史。</p>
-        </div>
-        <div v-else-if="conversationStatus === 'ACTIVE' && messages.length === 0 && !historyLoading" class="welcome">
-          <div class="welcome-icon">💪</div>
-          <h3>我是你的 AI 健康教练</h3>
-          <p>可以帮你制定训练和饮食计划、解答健康饮食问题、记录每日饮食</p>
-          <div class="suggest-list">
-            <button v-for="q in suggestedQuestions" :key="q" class="suggest-item" @click="sendMessage(q)">
-              {{ q }}
+        <div class="index-list" :aria-busy="listLoading">
+          <p v-if="listLoading && !conversations.length" class="index-state">正在加载会话…</p>
+
+          <div
+            v-for="c in conversations" :key="c.id" class="index-row"
+            :class="{ 'is-active': c.id === currentConversationId }"
+          >
+            <button
+              type="button" class="index-row__main" :title="c.title" :aria-label="c.title"
+              :disabled="changingConversation" @click="selectConversation(c.id); sidebarOpen = false"
+            >
+              <span class="index-row__title">{{ c.title }}</span>
+              <span class="index-row__meta">
+                {{ conversationDate(c.createdAt) }}<template v-if="c.workoutRevision">，待完成修订</template>
+              </span>
             </button>
+            <el-dropdown trigger="click" :disabled="streaming || changingConversation" @command="manageConversation(c, $event)">
+              <button type="button" class="index-row__menu" :aria-label="`管理会话：${c.title}`" :disabled="streaming || changingConversation">⋯</button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="rename">重命名</el-dropdown-item>
+                  <el-dropdown-item v-if="c.status === 'ACTIVE'" command="archive">归档</el-dropdown-item>
+                  <el-dropdown-item v-else command="restore">恢复</el-dropdown-item>
+                  <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
+
+          <button v-if="listError" type="button" class="index-retry" @click="loadConversations()">加载失败，重试</button>
+          <p v-else-if="conversations.length === 0 && !listLoading" class="index-state">
+            {{ conversationStatus === 'ARCHIVED' ? '暂无归档会话。' : '还没有会话。先从一个目标开始。' }}
+          </p>
+          <button
+            v-if="!listError && listPage < listTotalPages" type="button" class="index-more"
+            :disabled="listLoading" @click="loadConversations(listPage + 1)"
+          >{{ listLoading ? '正在加载…' : '加载更多' }}</button>
         </div>
 
-        <template v-for="msg in messages" :key="msg.id">
-          <!-- 用户消息 -->
-          <div v-if="msg.role === 'USER'" class="bubble user" :data-message-id="msg.id">
-            <div class="bubble-body">{{ msg.text }}</div>
+        <p class="index-foot">教练会参考你的档案、训练计划和饮食记录。</p>
+      </aside>
+
+      <main class="agent-chat">
+        <header class="chat-head">
+          <div class="chat-head__main">
+            <p class="chat-kicker">AI 健康教练</p>
+            <div class="chat-title-row">
+              <h1 class="chat-title">{{ currentConversation?.title ?? (conversationStatus === 'ARCHIVED' ? '已归档会话' : '新的咨询') }}</h1>
+              <span class="chat-status" :class="{ 'is-live': streaming, 'is-muted': conversationStatus === 'ARCHIVED' }">
+                <span class="chat-status__dot" aria-hidden="true"></span>{{ chatStatus }}
+              </span>
+            </div>
+            <p class="chat-sub">结合你的健康档案、当前计划与饮食记录回答。</p>
           </div>
+          <div class="chat-head__actions">
+            <button
+              ref="indexToggleEl" type="button" class="btn btn--quiet chat-index-toggle"
+              aria-controls="agent-conversations" :aria-expanded="sidebarOpen"
+              @click="sidebarOpen = true"
+            >会话</button>
+            <button type="button" class="btn btn--line chat-new" :disabled="changingConversation" @click="newConversation">新会话</button>
+          </div>
+        </header>
 
-          <!-- AI 消息 -->
-          <div v-else class="bubble assistant" :data-message-id="msg.id">
-            <!-- 执行状态 -->
-            <div v-if="!msg.done && msg.statusMessage" class="status-line">
-              <span class="spinner"></span>{{ msg.statusMessage }}
+        <section v-if="revisionContext" class="revision-context" aria-label="计划修订模式">
+          <div class="revision-context__body">
+            <p class="revision-context__label">计划修订模式</p>
+            <p class="revision-context__title">正在调整计划 #{{ revisionContext.planId }}，版本 {{ revisionContext.planVersion }}</p>
+            <p class="revision-context__text">当前支持移动一个训练日。例如：把周三训练移到周五，其他安排保持不变。</p>
+          </div>
+          <button type="button" class="btn btn--line" :disabled="streaming || changingConversation" @click="exitRevision">退出计划调整</button>
+        </section>
+
+        <div ref="messagesEl" class="chat-messages messages" @scroll="onMessageScroll">
+          <div ref="messagesContentEl" class="chat-stream messages-content">
+            <div v-if="historyLoading" class="chat-loading" :class="{ 'chat-loading--inline': messages.length }">
+              <span class="spinner" aria-hidden="true"></span>正在加载对话…
             </div>
 
-            <div v-if="msg.recoveryNotice" class="recovery-notice" role="status">
-              <span>{{ msg.recoveryNotice }}</span>
-              <el-button
-                v-if="msg.runId && (msg.recoveryPhase === 'timeout' || msg.recoveryPhase === 'unavailable')"
-                size="small" link type="primary" @click="retryRunRecovery(msg)"
-              >继续查询</el-button>
+            <div v-if="currentConversationId && !historyLoading && (hasEarlierHistory || earlierHistoryError)" class="history-toolbar">
+              <button
+                type="button" class="history-toolbar__button"
+                :disabled="earlierHistoryLoading || streaming || changingConversation"
+                @click="loadEarlierHistory"
+              >{{ earlierHistoryError ? '加载失败，重试' : earlierHistoryLoading ? '正在加载更早消息…' : '加载更早消息' }}</button>
+            </div>
+            <p v-else-if="currentConversationId && !historyLoading && messages.length" class="history-start">会话开头</p>
+
+            <div v-if="conversationStatus === 'ARCHIVED' && !currentConversationId" class="chat-empty">
+              <p class="chat-empty__label">已归档</p>
+              <h2>选择一段已归档的对话。</h2>
+              <p class="chat-empty__lead">在左侧列表里打开一段记录，或切回进行中的会话。</p>
+              <button type="button" class="btn btn--line chat-empty__index" @click="sidebarOpen = true">打开会话列表</button>
             </div>
 
-            <!-- 工具调用卡片 -->
-            <div v-if="msg.toolCalls?.length" class="tool-calls">
-              <div v-for="t in msg.toolCalls" :key="t.toolCallId" class="tool-chip">
-                <span class="tool-dot" :class="t.status"></span>
-                <span class="tool-name">{{ toolLabels[t.tool] ?? t.tool }}</span>
-                <span v-if="t.summary" class="tool-summary" :title="t.summary">{{ t.summary }}</span>
-                <span v-if="t.durationMs !== undefined && t.durationMs !== null" class="tool-ms">{{ t.durationMs }}ms</span>
-              </div>
-            </div>
-
-            <!-- 文本内容 -->
-            <div v-if="msg.text" class="bubble-body">{{ msg.text }}</div>
-            <div v-else-if="!msg.done && !msg.statusMessage" class="status-line">
-              <span class="spinner"></span>正在思考…
-            </div>
-
-            <!-- 计划预览卡：处置结果统一来自确认接口或 Run 查询 -->
-            <div v-if="msg.preview" class="preview-card" :class="{ settled: confirmationState(msg).outcome }">
-              <div class="preview-head">
-                <b>📋 {{ draftTypeLabels[msg.preview.draftType] ?? msg.preview.draftType }}</b>
-                <el-tag v-if="confirmationState(msg).outcome === 'CONFIRMED'" type="success" size="small">已保存</el-tag>
-                <el-tag v-else-if="confirmationState(msg).outcome === 'REJECTED'" type="info" size="small">已拒绝</el-tag>
-                <el-tag v-else-if="confirmationState(msg).outcome === 'EXPIRED'" type="info" size="small">已过期</el-tag>
-                <el-tag v-else-if="confirmationState(msg).phase === 'submitting'" type="warning" size="small">提交中</el-tag>
-                <el-tag v-else-if="confirmationState(msg).phase === 'checking'" type="warning" size="small">正在核实</el-tag>
-                <el-tag v-else-if="confirmationState(msg).unresolved" type="warning" size="small">结果待核实</el-tag>
-                <el-tag v-else-if="msg.preview.requiresConfirmation" type="warning" size="small">待确认</el-tag>
-                <el-tag v-else type="info" size="small">已结束</el-tag>
-              </div>
-
-              <div v-if="msg.preview.draftType === 'EXERCISE_PREFERENCE' && msg.preview.exercisePreference" class="preview-line">
-                <b>{{ msg.preview.exercisePreference.exerciseName }}</b>
-                <div v-if="!confirmationState(msg).outcome">保存后，之后生成或调整训练计划时会避开此动作。</div>
-              </div>
-              <div v-if="msg.preview.workoutPlanSummary" class="preview-line">
-                🏋️ {{ msg.preview.workoutPlanSummary }}
-              </div>
-              <div v-if="msg.preview.workoutMealLink" class="preview-line">
-                {{ msg.preview.workoutMealLink.date }} · {{ msg.preview.workoutMealLink.dayType === 'TRAINING_DAY'
-                  ? `训练日${msg.preview.workoutMealLink.estimatedMinutes ? `（预计 ${msg.preview.workoutMealLink.estimatedMinutes} 分钟）` : ''}`
-                  : msg.preview.workoutMealLink.dayType === 'REST_DAY' ? '休息日' : '当天不在本次训练计划日期内' }}
-              </div>
-              <MealPlanDraftPreview v-if="msg.preview.mealPlan" :draft="msg.preview.mealPlan" />
-              <div v-else-if="msg.preview.mealPlanSummary" class="preview-line">
-                🍱 {{ msg.preview.mealPlanSummary }}
-              </div>
-              <MealRecordDraftPreview
-                v-if="msg.preview.mealRecord"
-                :draft="msg.preview.mealRecord"
-              />
-              <section v-if="msg.preview.adjustment" class="adjustment-preview" aria-label="训练调整差异">
-                <h4>本次调整</h4>
-                <p>原计划版本 {{ msg.preview.adjustment.basePlanVersion }}</p>
-                <ul>
-                  <li v-for="change in msg.preview.adjustment.changes" :key="change.planExerciseId">
-                    <strong>{{ change.exerciseName ?? `动作 ${change.exerciseId}` }}</strong>
-                    <span>组数 {{ change.beforeSets }} → {{ change.afterSets }} 组</span>
-                    <span v-if="change.history?.length === 3" class="adjustment-history">
-                      最近三次完成 {{ change.history.map(sample => sample.completedSets).join(' / ') }} 组，
-                      其中 {{ change.history.filter(sample => sample.completedSets < change.beforeSets).length }}
-                      次低于当前计划的 {{ change.beforeSets }} 组
-                    </span>
-                    <span v-else>本次完成 {{ change.completedSets }} 组</span>
-                    <span v-if="change.beforeRestSeconds !== change.afterRestSeconds">
-                      休息 {{ change.beforeRestSeconds }} → {{ change.afterRestSeconds }} 秒
-                    </span>
-                  </li>
-                </ul>
-              </section>
-              <WorkoutPlanDraftPreview
-                v-if="msg.preview.workoutPlan"
-                :plan="msg.preview.workoutPlan"
-              />
-              <div v-if="msg.preview.warnings.length" class="preview-warnings">
-                <div v-for="(w, i) in msg.preview.warnings" :key="i">⚠️ {{ w }}</div>
-              </div>
-              <div v-if="msg.preview.assumptions.length" class="preview-assumptions">
-                <span v-for="(a, i) in msg.preview.assumptions" :key="i">· {{ a }}</span>
-              </div>
-
-              <template v-if="confirmationState(msg).outcome === 'CONFIRMED'">
-                <template v-if="msg.preview.draftType === 'EXERCISE_PREFERENCE'">
-                  <p class="preview-hint">已保存为长期避开偏好。</p>
-                  <router-link class="preview-link" :to="{ path: '/profile', query: { tab: 'training-preferences' } }">管理训练偏好 →</router-link>
-                </template>
-                <template v-else-if="msg.preview.draftType === 'WORKOUT_AND_MEAL_PLAN'">
-                  <p class="preview-hint">两份计划已保存为草稿，可以分别激活。</p>
-                  <router-link class="preview-link" :to="savedPlanLocation(msg)">查看训练计划 →</router-link>
-                  <router-link class="preview-link" :to="{ path: '/nutrition', query: { tab: 'meal-plan' } }">查看饮食计划 →</router-link>
-                </template>
-                <template v-else-if="msg.preview.draftType === 'MEAL_PLAN'">
-                  <p class="preview-hint">饮食计划已保存为草稿，可在饮食管理中手动激活。</p>
-                  <router-link class="preview-link" :to="{ path: '/nutrition', query: { tab: 'meal-plan' } }">查看饮食计划 →</router-link>
-                </template>
-                <router-link v-else-if="msg.preview.draftType === 'MEAL_RECORD'" class="preview-link" to="/nutrition">查看饮食记录 →</router-link>
-                <template v-else>
-                  <p class="preview-hint">计划已保存，尚未自动激活。请前往训练计划查看当前状态并按需激活。</p>
-                  <router-link class="preview-link" :to="savedPlanLocation(msg)">查看训练计划 →</router-link>
-                </template>
-              </template>
-              <template v-else-if="confirmationState(msg).outcome === 'REJECTED'">
-                <p v-if="msg.preview.draftType === 'EXERCISE_PREFERENCE'" class="preview-hint">本次偏好草稿已拒绝。</p>
-                <p v-else class="preview-hint">{{ msg.preview.draftType === 'MEAL_RECORD'
-                  ? '该草稿已拒绝，未创建饮食记录。'
-                  : msg.preview.draftType === 'MEAL_PLAN'
-                    ? '该草稿已拒绝，未创建饮食计划。'
-                    : msg.preview.draftType === 'WORKOUT_AND_MEAL_PLAN'
-                      ? '联合草稿已拒绝，两份计划均未创建。'
-                      : '该草稿已拒绝，没有创建训练计划。可以继续对话说明想调整的内容。' }}</p>
-              </template>
-              <template v-else-if="confirmationState(msg).outcome === 'EXPIRED'">
-                <p class="preview-hint">该草稿已过期，请按当前情况重新生成。</p>
-                <router-link v-if="msg.preview.adjustment" class="preview-link" to="/workout-session">返回训练记录</router-link>
-                <el-button v-else-if="conversationStatus === 'ACTIVE'" size="small" class="regenerate-btn" @click="prepareNewDraft(msg)">填写重新生成需求</el-button>
-              </template>
-              <p v-else-if="conversationStatus === 'ARCHIVED' && msg.preview.requiresConfirmation" class="preview-hint">
-                恢复对话后可处理这份草稿。
+            <div v-else-if="conversationStatus === 'ACTIVE' && messages.length === 0 && !historyLoading" class="chat-empty">
+              <p class="chat-empty__label">我是你的 AI 健康教练</p>
+              <h2>今天，先从一个目标开始。</h2>
+              <p class="chat-empty__lead">
+                告诉我你的目标、每周能练几天、有没有旧伤或不舒服的地方。我会结合你的档案、训练计划和饮食记录来回答。
               </p>
-              <template v-else-if="msg.preview.requiresConfirmation">
-                <p class="preview-hint">确认有效期至 {{ formatDateTime(msg.preview.expiresAt) }}，最终状态以服务端为准。</p>
-                <p v-if="!canConfirmPreview(msg.preview)" class="preview-hint">草稿预览不完整，请重新生成后确认。</p>
-                <template v-else>
-                  <p v-if="!confirmationReady" class="preview-hint">登录信息尚未就绪，请刷新页面后再操作。</p>
-                  <p v-if="confirmationState(msg).errorCode" class="preview-error" role="alert">{{ confirmationError(msg) }}</p>
-                  <p v-if="confirmationState(msg).unresolved" class="preview-hint" role="status">
-                    原操作结果尚未明确。请查询状态或重试原操作，结果明确前无法更改决定。
-                  </p>
-                  <div class="preview-actions">
-                    <template v-if="!confirmationState(msg).unresolved">
-                      <el-button
-                        type="primary" size="small"
-                        :disabled="!confirmationReady || !msg.done || confirmation.isBusy(confirmationState(msg)) || !confirmationState(msg).pending"
-                        @click="handleConfirm(msg, true)"
-                      >确认保存</el-button>
-                      <el-button
-                        size="small"
-                        :disabled="!confirmationReady || !msg.done || confirmation.isBusy(confirmationState(msg)) || !confirmationState(msg).pending"
-                        @click="handleConfirm(msg, false)"
-                      >拒绝</el-button>
-                    </template>
-                    <el-button
-                      v-else type="primary" size="small"
-                      :loading="confirmationState(msg).phase === 'submitting'"
-                      :disabled="!confirmationReady || !msg.done || confirmation.isBusy(confirmationState(msg)) || !confirmationState(msg).pending"
-                      @click="handleConfirm(msg, confirmationState(msg).attempt!.payload.accepted)"
-                    >{{ confirmationState(msg).attempt?.payload.accepted ? '重试保存' : '重试拒绝' }}</el-button>
-                    <el-button
-                      size="small" :loading="confirmationState(msg).phase === 'checking'"
-                      :disabled="!confirmationReady || confirmation.isBusy(confirmationState(msg))"
-                      @click="confirmation.queryStatus(msg.preview.runId)"
-                    >查询状态</el-button>
+              <p class="chat-empty__prompt-label">可以这样问</p>
+              <div class="prompt-list">
+                <button
+                  v-for="q in suggestedQuestions" :key="q" type="button" class="prompt"
+                  :disabled="streaming || changingConversation" @click="sendMessage(q)"
+                >{{ q }}</button>
+              </div>
+            </div>
+
+            <template v-for="msg in messages" :key="msg.id">
+              <article v-if="msg.role === 'USER'" class="msg msg--user bubble user" :data-message-id="msg.id">
+                <p class="msg__user-text bubble-body">{{ msg.text }}</p>
+              </article>
+
+              <article v-else class="msg msg--coach bubble assistant" :data-message-id="msg.id">
+                <header class="msg__head">
+                  <span class="msg__author">教练</span>
+                  <span v-if="!msg.done" class="msg__writing"><span class="msg__writing-dot" aria-hidden="true"></span>正在写</span>
+                  <span v-else-if="msg.recoveryNotice" class="msg__writing is-muted">连接中断</span>
+                </header>
+
+                <div v-if="!msg.done && msg.statusMessage" class="msg__status status-line" role="status">
+                  <span class="spinner" aria-hidden="true"></span>{{ msg.statusMessage }}
+                </div>
+
+                <div v-if="msg.recoveryNotice" class="recovery-note" role="status">
+                  <p class="recovery-note__text">{{ msg.recoveryNotice }}</p>
+                  <button
+                    v-if="msg.runId && (msg.recoveryPhase === 'timeout' || msg.recoveryPhase === 'unavailable')"
+                    type="button" class="text-link" @click="retryRunRecovery(msg)"
+                  >继续查询</button>
+                </div>
+
+                <div v-if="msg.text" class="bubble-body"><MarkdownText :text="msg.text" /></div>
+                <div v-else-if="!msg.done && !msg.statusMessage" class="msg__status status-line" role="status">
+                  <span class="spinner" aria-hidden="true"></span>正在思考…
+                </div>
+
+                <div v-if="msg.toolCalls?.length" class="tool-log tool-calls">
+                  <p class="tool-log__label">执行过程</p>
+                  <div v-for="t in msg.toolCalls" :key="t.toolCallId" class="tool-log__row tool-chip">
+                    <span class="tool-log__dot tool-dot" :class="t.status" aria-hidden="true"></span>
+                    <span class="tool-log__name tool-name">{{ toolLabels[t.tool] ?? t.tool }}</span>
+                    <span v-if="t.summary" class="tool-log__summary tool-summary" :title="t.summary">{{ t.summary }}</span>
+                    <span v-if="t.durationMs !== undefined && t.durationMs !== null" class="tool-log__ms tool-ms">{{ t.durationMs }}ms</span>
                   </div>
-                  <div v-if="confirmationState(msg).errorCode === 'AGENT_CONFIRMATION_CONDITIONS_CHANGED' || confirmationState(msg).errorCode === 'AGENT_DRAFT_INVALID'" class="preview-actions">
-                    <router-link v-if="msg.preview.adjustment" class="preview-link" to="/workout-session">返回训练记录</router-link>
+                </div>
+
+                <section v-if="msg.preview" class="doc preview-card" :class="['doc--' + previewStatus(msg).tone, { settled: confirmationState(msg).outcome }]">
+                  <header class="doc__head preview-head">
+                    <div>
+                      <p class="doc__kind">{{ draftTypeLabels[msg.preview.draftType] ?? msg.preview.draftType }}</p>
+                      <p class="doc__sub">{{ msg.preview.requiresConfirmation ? '请核对内容后确认保存' : '这份草稿无需再次确认' }}</p>
+                    </div>
+                    <span class="doc__stamp" :class="'doc__stamp--' + previewStatus(msg).tone">{{ previewStatus(msg).text }}</span>
+                  </header>
+
+                  <div v-if="msg.preview.draftType === 'EXERCISE_PREFERENCE' && msg.preview.exercisePreference" class="doc__preference preview-line">
+                    <p class="doc__preference-name">{{ msg.preview.exercisePreference.exerciseName }}</p>
+                    <p v-if="!confirmationState(msg).outcome" class="doc__note">保存后，之后生成或调整训练计划时会避开此动作。</p>
+                  </div>
+
+                  <p v-if="msg.preview.workoutPlanSummary" class="doc__summary preview-line">{{ msg.preview.workoutPlanSummary }}</p>
+                  <p v-if="msg.preview.workoutMealLink" class="doc__context preview-line"><span class="doc__context-date">{{ msg.preview.workoutMealLink.date }}</span> · {{ mealLinkDayLabel(msg.preview.workoutMealLink) }}</p>
+
+                  <MealPlanDraftPreview v-if="msg.preview.mealPlan" :draft="msg.preview.mealPlan" />
+                  <p v-else-if="msg.preview.mealPlanSummary" class="doc__summary preview-line">{{ msg.preview.mealPlanSummary }}</p>
+                  <MealRecordDraftPreview v-if="msg.preview.mealRecord" :draft="msg.preview.mealRecord" />
+
+                  <section v-if="msg.preview.revision" class="doc__adjust" aria-label="训练日修订差异">
+                    <h3 class="doc__section-title">训练日调整</h3>
+                    <p class="doc__meta">原计划 #{{ msg.preview.revision.basePlanId }}，版本 {{ msg.preview.revision.basePlanVersion }}</p>
+                    <p class="doc__move">{{ revisionWeekday(msg.preview.revision.beforeDayOfWeek) }} → {{ revisionWeekday(msg.preview.revision.afterDayOfWeek) }}</p>
+                    <p>动作、组数、目标次数、重量和休息安排保持不变。</p>
+                    <p v-if="msg.preview.revision.saveMode === 'UPDATE_DRAFT'">确认后更新原草稿，不新增计划；修改前后的内容会保留记录。</p>
+                    <p v-else>确认后另存为修订版，需要手动激活。激活后旧版进入历史版本。</p>
+                    <router-link class="text-link" :to="{ path: '/workout-plan', query: { planId: String(msg.preview.revision.basePlanId) } }">查看原计划 / 重新发起调整</router-link>
+                  </section>
+
+                  <section v-if="msg.preview.adjustment" class="doc__adjust" aria-label="训练调整差异">
+                    <h3 class="doc__section-title">本次调整</h3>
+                    <p class="doc__meta">原计划版本 {{ msg.preview.adjustment.basePlanVersion }}</p>
+                    <ul class="doc__changes">
+                      <li v-for="change in msg.preview.adjustment.changes" :key="change.planExerciseId">
+                        <strong>{{ change.exerciseName ?? `动作 ${change.exerciseId}` }}</strong>
+                        <span>组数 {{ change.beforeSets }} → {{ change.afterSets }} 组</span>
+                        <span v-if="change.history?.length === 3" class="doc__history">
+                          最近三次完成 {{ change.history.map(sample => sample.completedSets).join(' / ') }} 组，
+                          其中 {{ change.history.filter(sample => sample.completedSets < change.beforeSets).length }}
+                          次低于当前计划的 {{ change.beforeSets }} 组
+                        </span>
+                        <span v-else>本次完成 {{ change.completedSets }} 组</span>
+                        <span v-if="change.beforeRestSeconds !== change.afterRestSeconds">
+                          休息 {{ change.beforeRestSeconds }} → {{ change.afterRestSeconds }} 秒
+                        </span>
+                      </li>
+                    </ul>
+                  </section>
+
+                  <WorkoutPlanDraftPreview v-if="msg.preview.workoutPlan" :plan="msg.preview.workoutPlan" />
+
+                  <div v-if="msg.preview.warnings.length" class="doc__list preview-warnings">
+                    <p class="doc__list-label">需要注意</p>
+                    <ul>
+                      <li v-for="(w, i) in msg.preview.warnings" :key="i">{{ w }}</li>
+                    </ul>
+                  </div>
+                  <div v-if="msg.preview.assumptions.length" class="doc__list preview-assumptions">
+                    <p class="doc__list-label">前提</p>
+                    <ul>
+                      <li v-for="(a, i) in msg.preview.assumptions" :key="i">{{ a }}</li>
+                    </ul>
+                  </div>
+
+                  <template v-if="confirmationState(msg).outcome === 'CONFIRMED'">
+                    <template v-if="msg.preview.draftType === 'EXERCISE_PREFERENCE'">
+                      <p class="doc__note">已保存为长期避开偏好。</p>
+                      <router-link class="text-link" :to="{ path: '/profile', query: { tab: 'training-preferences' } }" aria-label="管理训练偏好 →">管理训练偏好</router-link>
+                    </template>
+                    <template v-else-if="msg.preview.draftType === 'WORKOUT_AND_MEAL_PLAN'">
+                      <p class="doc__note">两份计划已保存为草稿，可以分别激活。</p>
+                      <div class="doc__links">
+                        <router-link class="text-link" :to="savedPlanLocation(msg)" aria-label="查看训练计划 →">查看训练计划</router-link>
+                        <router-link class="text-link" :to="{ path: '/nutrition', query: { tab: 'meal-plan' } }" aria-label="查看饮食计划 →">查看饮食计划</router-link>
+                      </div>
+                    </template>
+                    <template v-else-if="msg.preview.draftType === 'MEAL_PLAN'">
+                      <p class="doc__note">饮食计划已保存为草稿，可在饮食管理中手动激活。</p>
+                      <router-link class="text-link" :to="{ path: '/nutrition', query: { tab: 'meal-plan' } }" aria-label="查看饮食计划 →">查看饮食计划</router-link>
+                    </template>
+                    <router-link v-else-if="msg.preview.draftType === 'MEAL_RECORD'" class="text-link" to="/nutrition">查看饮食记录</router-link>
                     <template v-else>
-                      <router-link v-if="msg.preview.draftType === 'WORKOUT_PLAN'" class="preview-link" to="/profile">检查健康档案与器械</router-link>
-                      <el-button size="small" @click="prepareNewDraft(msg)">填写重新生成需求</el-button>
+                      <p v-if="msg.preview.revision?.saveMode === 'UPDATE_DRAFT'" class="doc__note">原草稿已更新，仍需手动激活。</p>
+                      <p v-else class="doc__note">计划已保存，尚未自动激活。请前往训练计划查看当前状态并按需激活。</p>
+                      <router-link class="text-link" :to="savedPlanLocation(msg)" aria-label="查看训练计划 →">查看训练计划</router-link>
                     </template>
+                  </template>
+
+                  <template v-else-if="confirmationState(msg).outcome === 'REJECTED'">
+                    <p v-if="msg.preview.draftType === 'EXERCISE_PREFERENCE'" class="doc__note">本次偏好草稿已拒绝。</p>
+                    <p v-else class="doc__note">{{ msg.preview.draftType === 'MEAL_RECORD'
+                      ? '该草稿已拒绝，未创建饮食记录。'
+                      : msg.preview.draftType === 'MEAL_PLAN'
+                        ? '该草稿已拒绝，未创建饮食计划。'
+                        : msg.preview.draftType === 'WORKOUT_AND_MEAL_PLAN'
+                          ? '联合草稿已拒绝，两份计划均未创建。'
+                          : '该草稿已拒绝，没有创建训练计划。可以继续对话说明想调整的内容。' }}</p>
+                  </template>
+
+                  <template v-else-if="confirmationState(msg).outcome === 'EXPIRED'">
+                    <p class="doc__note">该草稿已过期，请按当前情况重新生成。</p>
+                    <router-link v-if="msg.preview.adjustment" class="text-link" to="/workout-session">返回训练记录</router-link>
+                    <router-link v-else-if="msg.preview.revision" class="text-link" :to="{ path: '/workout-plan', query: { planId: String(msg.preview.revision.basePlanId) } }">返回原计划重新调整</router-link>
+                    <button
+                      v-else-if="conversationStatus === 'ACTIVE'" type="button" class="btn btn--line doc__retry"
+                      @click="prepareNewDraft(msg)"
+                    >填写重新生成需求</button>
+                  </template>
+
+                  <p v-else-if="conversationStatus === 'ARCHIVED' && msg.preview.requiresConfirmation" class="doc__note">
+                    恢复对话后可处理这份草稿。
+                  </p>
+
+                  <template v-else-if="msg.preview.requiresConfirmation">
+                    <p class="doc__note">确认有效期至 {{ formatDateTime(msg.preview.expiresAt) }}，最终状态以服务端为准。</p>
+                    <p v-if="!canConfirmPreview(msg.preview)" class="doc__note">草稿预览不完整，请重新生成后确认。</p>
+                    <template v-else>
+                      <p v-if="!confirmationReady" class="doc__note">登录信息尚未就绪，请刷新页面后再操作。</p>
+                      <p v-if="confirmationState(msg).errorCode" class="doc__error preview-error" role="alert">{{ confirmationError(msg) }}</p>
+                      <p v-if="confirmationState(msg).unresolved" class="doc__note" role="status">
+                        原操作结果尚未明确。请查询状态或重试原操作，结果明确前无法更改决定。
+                      </p>
+                      <div class="doc__actions preview-actions">
+                        <template v-if="!confirmationState(msg).unresolved">
+                          <button
+                            type="button" class="btn btn--ink"
+                            :disabled="!confirmationReady || !msg.done || confirmation.isBusy(confirmationState(msg)) || !confirmationState(msg).pending"
+                            @click="handleConfirm(msg, true)"
+                          >确认保存</button>
+                          <button
+                            type="button" class="btn btn--line"
+                            :disabled="!confirmationReady || !msg.done || confirmation.isBusy(confirmationState(msg)) || !confirmationState(msg).pending"
+                            @click="handleConfirm(msg, false)"
+                          >拒绝</button>
+                        </template>
+                        <button
+                          v-else type="button" class="btn btn--ink"
+                          :disabled="!confirmationReady || !msg.done || confirmation.isBusy(confirmationState(msg)) || !confirmationState(msg).pending"
+                          @click="handleConfirm(msg, retryAccepted(msg))"
+                        >{{ confirmationState(msg).phase === 'submitting'
+                          ? '提交中…'
+                          : confirmationState(msg).attempt?.payload.accepted ? '重试保存' : '重试拒绝' }}</button>
+                        <button
+                          type="button" class="btn btn--quiet"
+                          :disabled="!confirmationReady || confirmation.isBusy(confirmationState(msg))"
+                          @click="confirmation.queryStatus(msg.preview.runId)"
+                        >{{ confirmationState(msg).phase === 'checking' ? '查询中…' : '查询状态' }}</button>
+                      </div>
+
+                      <div v-if="confirmationState(msg).errorCode === 'AGENT_CONFIRMATION_CONDITIONS_CHANGED' || confirmationState(msg).errorCode === 'AGENT_DRAFT_INVALID'" class="doc__links doc__links--error">
+                        <router-link v-if="msg.preview.adjustment" class="text-link" to="/workout-session">返回训练记录</router-link>
+                        <router-link v-else-if="msg.preview.revision" class="text-link" :to="{ path: '/workout-plan', query: { planId: String(msg.preview.revision.basePlanId) } }">返回原计划重新调整</router-link>
+                        <template v-else>
+                          <router-link v-if="msg.preview.draftType === 'WORKOUT_PLAN'" class="text-link" to="/profile">检查健康档案与器械</router-link>
+                          <button type="button" class="btn btn--line" @click="prepareNewDraft(msg)">填写重新生成需求</button>
+                        </template>
+                      </div>
+                    </template>
+                  </template>
+                </section>
+
+                <div v-if="msg.sources?.length" class="msg__sources sources">
+                  <p class="msg__sources-label sources-label">参考来源</p>
+                  <div class="msg__source-list">
+                    <component
+                      :is="sourceLink(source) ? 'a' : 'span'"
+                      v-for="source in msg.sources"
+                      :key="source.documentId"
+                      class="msg__source source-chip"
+                      :href="sourceLink(source)"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {{ source.title }}（{{ source.version }}{{ source.publishedAt ? ` · ${source.publishedAt}` : '' }}）
+                    </component>
                   </div>
-                </template>
-              </template>
-            </div>
+                </div>
 
-            <!-- 知识来源引用 -->
-            <div v-if="msg.sources?.length" class="sources">
-              <span class="sources-label">参考来源：</span>
-              <component
-                :is="sourceLink(source) ? 'a' : 'span'"
-                v-for="source in msg.sources"
-                :key="source.documentId"
-                class="source-chip"
-                :href="sourceLink(source)"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {{ source.title }}（{{ source.version }}{{ source.publishedAt ? ` · ${source.publishedAt}` : '' }}）
-              </component>
-            </div>
+                <div v-if="msg.done && msg.messageId && (conversationStatus === 'ACTIVE' || msg.feedback)" class="msg__foot">
+                  <span class="msg__feedback-q">{{ msg.feedback ? `已评价 ${msg.feedback.rating} / 5` : '这条回答有帮助吗' }}</span>
+                  <button
+                    type="button" class="text-link" :disabled="feedbackSaving"
+                    :aria-label="msg.feedback ? `已评价 ${msg.feedback.rating}★` : '👍 评价'"
+                    @click="openFeedback(msg)"
+                  >{{ msg.feedback ? '查看评价' : '评价' }}</button>
+                </div>
+              </article>
+            </template>
+          </div>
+        </div>
 
-            <!-- 消息操作 -->
-            <div v-if="msg.done && msg.messageId && conversationStatus === 'ACTIVE'" class="msg-actions">
-              <button class="action-btn" @click="openFeedback(msg)">
-                {{ msg.rating ? `已评价 ${msg.rating}★` : '👍 评价' }}
-              </button>
+        <div v-if="conversationStatus === 'ARCHIVED' && currentConversationId" class="archive-note">
+          <p>此对话已归档，恢复后可以继续聊天。</p>
+          <button
+            v-if="currentConversation" type="button" class="btn btn--line"
+            :disabled="streaming || changingConversation"
+            @click="currentConversation && manageConversation(currentConversation, 'restore')"
+          >恢复对话</button>
+        </div>
+
+        <div v-if="conversationStatus === 'ACTIVE'" class="composer input-bar">
+          <div class="composer__inner">
+            <textarea
+              ref="composerEl" v-model="inputText" rows="1" class="composer__input"
+              placeholder="说说你的目标、训练条件，或今天的饮食…"
+              aria-label="输入你的问题"
+              :disabled="revisionRestoring || revisionOpening || streaming || historyLoading || changingConversation"
+              @keydown="onInputKeydown"
+              @compositionstart="onInputCompositionStart"
+              @compositionend="onInputCompositionEnd"
+            ></textarea>
+            <div class="composer__foot">
+              <p class="composer__hint">Enter 发送，Shift + Enter 换行</p>
+              <button
+                v-if="!streaming" type="button" class="btn btn--ink composer__send"
+                :disabled="revisionRestoring || revisionOpening || !inputText.trim() || historyLoading || changingConversation"
+                @click="sendMessage()"
+              >发送</button>
+              <button
+                v-else type="button" class="btn btn--line composer__send"
+                :disabled="!activeStreamRunId || backgroundHandoffPending"
+                :title="'结束实时接收，任务会继续生成；完成后可在会话中查看结果'"
+                @click="switchToBackground"
+              >{{ backgroundHandoffPending ? '正在转后台…' : activeStreamRunId ? '转为后台生成' : '等待任务接收' }}</button>
             </div>
           </div>
-        </template>
         </div>
-      </div>
+      </main>
+    </div>
 
-      <!-- 输入区 -->
-      <p v-if="conversationStatus === 'ARCHIVED' && currentConversationId" class="archive-notice">
-        此对话已归档，恢复后可以继续聊天。
-      </p>
-      <div v-if="conversationStatus === 'ACTIVE'" class="input-bar">
-        <el-input
-          v-model="inputText"
-          type="textarea"
-          :autosize="{ minRows: 1, maxRows: 4 }"
-          placeholder="输入你的问题，如：我想减脂，每周可以练四次，帮我安排训练和饮食"
-          :disabled="streaming || historyLoading || changingConversation"
-          @keydown.enter.exact.prevent="sendMessage()"
-        />
-        <el-button
-          v-if="!streaming"
-          type="primary"
-          :icon="Promotion"
-          :disabled="!inputText.trim() || historyLoading || changingConversation"
-          @click="sendMessage()"
+    <Teleport to="body">
+      <div v-if="feedbackVisible" class="fb" @click.self="!feedbackSaving && (feedbackVisible = false)">
+        <section
+          ref="feedbackPanel" class="fb__panel" role="dialog" aria-modal="true" aria-labelledby="fb-title"
+          tabindex="-1" @keydown.esc.stop="!feedbackSaving && (feedbackVisible = false)"
         >
-          发送
-        </el-button>
-        <el-button
-          v-else type="info" plain
-          :loading="backgroundHandoffPending"
-          :disabled="!activeStreamRunId || backgroundHandoffPending"
-          title="结束实时接收，任务会继续生成；完成后可在会话中查看结果"
-          @click="switchToBackground"
-        >{{ activeStreamRunId ? '转为后台生成' : '等待任务接收' }}</el-button>
-      </div>
-    </main>
+          <header class="fb__head">
+            <div>
+              <p class="fb__kicker">回答反馈</p>
+              <h2 id="fb-title">{{ feedbackTarget?.feedback ? '已保存的评价' : '这条回答怎么样？' }}</h2>
+            </div>
+            <button type="button" class="fb__close" aria-label="关闭" :disabled="feedbackSaving" @click="feedbackVisible = false">×</button>
+          </header>
 
-    <!-- 反馈弹窗 -->
-    <el-dialog v-model="feedbackVisible" title="评价这条回答" width="380px">
-      <div class="rating-row">
-        <el-rate v-model="feedbackRating" show-text />
+          <div class="fb__rating" role="group" aria-label="回答评分">
+            <button
+              v-for="n in 5" :key="n" type="button" class="fb__star el-rate__item"
+              :class="{ 'is-on': n <= feedbackRating }"
+              :disabled="feedbackSaving || !!feedbackTarget?.feedback"
+              :aria-label="`${n} 星`" :aria-pressed="feedbackRating === n"
+              @click="feedbackRating = n"
+            >★</button>
+            <span class="fb__rating-text">{{ feedbackTexts[feedbackRating - 1] }}</span>
+          </div>
+
+          <textarea
+            v-model="feedbackComment" class="fb__comment"
+            :readonly="!!feedbackTarget?.feedback" :disabled="feedbackSaving"
+            rows="3" maxlength="200" placeholder="补充说明（选填，最多 200 字）" aria-label="补充说明"
+          ></textarea>
+          <p v-if="feedbackTarget?.feedback" class="fb__hint">评价已保存，暂不支持修改。</p>
+          <p v-if="feedbackError" class="fb__error el-alert" role="alert">{{ feedbackError }}</p>
+
+          <footer class="fb__foot">
+            <button type="button" class="btn btn--line" :disabled="feedbackSaving" @click="feedbackVisible = false">
+              {{ feedbackTarget?.feedback ? '关闭' : '取消' }}
+            </button>
+            <button
+              v-if="!feedbackTarget?.feedback" type="button" class="btn btn--ink"
+              :disabled="feedbackSaving" aria-label="提交" @click="submitFeedback"
+            >{{ feedbackSaving ? '提交中…' : '提交评价' }}</button>
+          </footer>
+        </section>
       </div>
-      <el-input
-        v-model="feedbackComment"
-        type="textarea"
-        :rows="3"
-        maxlength="200"
-        placeholder="补充说明（选填）"
-      />
-      <template #footer>
-        <el-button @click="feedbackVisible = false">取消</el-button>
-        <el-button type="primary" :loading="feedbackSaving" @click="submitFeedback">提交</el-button>
-      </template>
-    </el-dialog>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
+/* ==================== 页面骨架 ==================== */
+
 .agent-page {
-  display: flex;
-  gap: 16px;
-  height: calc(100vh - 60px - 40px);
-  min-height: 480px;
+  --el-color-primary: var(--sg-ink);
+  --el-color-primary-light-3: #3c4741;
+  --el-color-primary-light-5: #6d766f;
+  --el-color-primary-light-7: #a8afa8;
+  --el-color-primary-light-8: #c9cec7;
+  --el-color-primary-light-9: #eef0e9;
+  --el-color-primary-dark-2: #000000;
+  --el-border-radius-base: 2px;
+  --el-border-radius-small: 1px;
+  --el-border-color: var(--sg-rule);
+  --el-border-color-light: var(--sg-rule);
+  --el-border-color-lighter: #e6e9e1;
+  --el-text-color-primary: var(--sg-ink);
+  --el-text-color-regular: var(--sg-ink-2);
+  --el-text-color-secondary: var(--sg-ink-3);
+  --el-text-color-placeholder: var(--sg-ink-3);
+  --el-fill-color-blank: var(--sg-surface);
+  --el-fill-color-light: var(--sg-paper);
+  --el-fill-color-lighter: #f7f8f4;
+  --el-bg-color: var(--sg-surface);
+  --el-bg-color-overlay: var(--sg-surface);
+  --el-font-family: var(--sg-font-body);
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
 }
 
-/* 会话侧栏 */
-.conv-panel {
-  width: 220px;
-  flex: none;
+.index-scrim {
+  display: none;
+}
+
+.agent-shell {
+  display: grid;
+  grid-template-columns: 284px minmax(0, 1fr);
+  gap: 26px;
+  width: min(100%, var(--sg-container));
+  height: calc(100vh - 72px);
+  height: calc(100dvh - 72px);
+  min-height: 0;
+  margin: 0 auto;
+  padding: 18px var(--sg-gutter) 24px;
+}
+
+/* ==================== 会话索引 ==================== */
+
+.agent-index {
   display: flex;
   flex-direction: column;
+  min-height: 0;
+  padding-top: 2px;
+}
+
+.index-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
   gap: 12px;
+  padding-bottom: 13px;
+  border-bottom: 1px solid var(--sg-rule-strong);
 }
-.new-btn {
-  width: 100%;
-}
-.conv-list {
-  flex: 1;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.conv-filters, .conv-row {
-  display: flex;
-  align-items: center;
-}
-.conv-row {
-  gap: 2px;
-}
-.conv-menu {
-  padding-inline: 8px;
-}
-.archive-notice {
-  text-align: center;
-  color: var(--el-text-color-secondary);
-  padding: 12px;
+
+.index-head__title {
   margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
 }
-.conv-item {
+
+.index-head__meta {
+  margin: 4px 0 0;
+  font-size: 11px;
+  color: var(--sg-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.index-head__close {
+  display: none;
+  width: 36px;
+  height: 36px;
+  margin: -6px -6px 0 0;
+  border: 0;
+  background: none;
+  color: var(--sg-ink-2);
+  font: inherit;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.new-consult {
+  width: 100%;
+  height: 44px;
+  margin-top: 18px;
+  border: 1px solid var(--sg-ink);
+  border-radius: 2px;
+  background: var(--sg-ink);
+  color: #ffffff;
+  font: inherit;
+  font-size: 13.5px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.new-consult:hover:not(:disabled) {
+  border-color: var(--sg-signal);
+  background: var(--sg-signal);
+}
+
+.new-consult:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.index-filters {
+  display: flex;
+  gap: 20px;
+  margin-top: 20px;
+  border-bottom: 1px solid var(--sg-rule);
+}
+
+.index-filter {
+  position: relative;
+  min-height: 36px;
+  padding: 0 0 8px;
+  border: 0;
+  background: none;
+  color: var(--sg-ink-3);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.index-filter:hover:not(:disabled) {
+  color: var(--sg-ink);
+}
+
+.index-filter.is-active {
+  color: var(--sg-ink);
+}
+
+.index-filter.is-active::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 2px;
+  background: var(--sg-signal);
+}
+
+.index-filter:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.index-list {
+  flex: 1;
+  min-height: 0;
+  margin-top: 8px;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--sg-rule-strong) transparent;
+}
+
+.index-row {
+  display: flex;
+  align-items: stretch;
+  padding: 9px 0 9px 10px;
+  border-bottom: 1px solid var(--sg-rule);
+  border-left: 2px solid transparent;
+}
+
+.index-row.is-active {
+  border-left-color: var(--sg-signal);
+  background: var(--sg-surface);
+}
+
+.index-row__main {
   flex: 1;
   min-width: 0;
+  padding: 2px 4px 2px 0;
+  border: 0;
+  background: none;
+  color: var(--sg-ink);
+  font: inherit;
   text-align: left;
-  font-family: inherit;
-  padding: 10px 12px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 8px;
-  background: var(--el-bg-color);
   cursor: pointer;
-  transition: all 0.15s ease;
 }
-.conv-item:hover {
-  border-color: var(--el-color-primary-light-5);
+
+.index-row__main:disabled {
+  cursor: not-allowed;
 }
-.conv-item.active {
-  border-color: var(--el-color-primary);
-  background: var(--el-color-primary-light-9);
-}
-.conv-title {
-  font-size: 13px;
-  display: block;
+
+.index-row__title {
+  display: -webkit-box;
   overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.index-row.is-active .index-row__title {
+  font-weight: 500;
+}
+
+.index-row__meta {
+  display: block;
+  margin-top: 4px;
+  color: var(--sg-ink-3);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.index-row__menu {
+  flex: none;
+  width: 32px;
+  border: 0;
+  background: none;
+  color: var(--sg-ink-3);
+  font: inherit;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+
+.index-row:hover .index-row__menu,
+.index-row:focus-within .index-row__menu,
+.index-row.is-active .index-row__menu {
+  opacity: 1;
+}
+
+.index-row__menu:hover:not(:disabled) {
+  color: var(--sg-ink);
+}
+
+.index-row__menu:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.index-state {
+  margin: 16px 0;
+  color: var(--sg-ink-3);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.index-retry,
+.index-more {
+  width: 100%;
+  min-height: 36px;
+  margin-top: 8px;
+  border: 1px solid var(--sg-rule);
+  border-radius: 2px;
+  background: transparent;
+  color: var(--sg-ink-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.index-retry:hover,
+.index-more:hover:not(:disabled) {
+  border-color: var(--sg-ink);
+  color: var(--sg-ink);
+}
+
+.index-more:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.index-foot {
+  flex: none;
+  margin: 12px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--sg-rule);
+  color: var(--sg-ink-3);
+  font-size: 10.5px;
+  line-height: 1.65;
+}
+
+/* ==================== 对话面板 ==================== */
+
+.agent-chat {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--sg-surface);
+  border: 1px solid var(--sg-rule);
+  border-top: 3px solid var(--sg-ink);
+}
+
+.chat-head {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 19px 26px 16px;
+  border-bottom: 1px solid var(--sg-rule);
+}
+
+.chat-head__main {
+  min-width: 0;
+}
+
+.chat-kicker {
+  margin: 0 0 5px;
+  color: var(--sg-signal);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+}
+
+.chat-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.chat-title {
+  max-width: 560px;
+  margin: 0;
+  overflow: hidden;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.conv-empty {
+
+.chat-status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border: 1px solid var(--sg-rule);
+  color: var(--sg-positive);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.chat-status__dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.chat-status.is-live {
+  border-color: var(--sg-signal-soft);
+  background: #fdf8f6;
+  color: var(--sg-signal);
+}
+
+.chat-status.is-muted {
+  color: var(--sg-ink-3);
+}
+
+.chat-sub {
+  margin: 6px 0 0;
+  color: var(--sg-ink-3);
+  font-size: 11.5px;
+}
+
+.chat-head__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.agent-page .chat-new,
+.agent-page .chat-index-toggle {
+  display: none;
+}
+
+/* ==================== 计划修订提示 ==================== */
+
+.revision-context {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 26px;
+  border-bottom: 1px solid var(--sg-signal-soft);
+  background: #fdf8f6;
+}
+
+.revision-context__body {
+  min-width: 0;
+}
+
+.revision-context__label {
+  margin: 0 0 3px;
+  color: var(--sg-signal);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+}
+
+.revision-context__title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.revision-context__text {
+  margin: 3px 0 0;
+  color: var(--sg-ink-2);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+/* ==================== 消息滚动区 ==================== */
+
+.chat-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--sg-rule-strong) transparent;
+}
+
+.chat-stream {
+  width: min(100%, 820px);
+  margin: 0 auto;
+  padding: 24px 30px 30px;
+}
+
+.chat-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 42px 0;
+  color: var(--sg-ink-3);
   font-size: 12px;
-  color: var(--el-text-color-placeholder);
+}
+
+.chat-loading--inline {
+  padding: 0 0 18px;
+}
+
+.history-toolbar {
+  display: flex;
+  justify-content: center;
+  margin: 2px 0 24px;
+}
+
+.history-toolbar__button {
+  min-height: 30px;
+  padding: 4px 12px;
+  border: 1px solid var(--sg-rule);
+  border-radius: 2px;
+  background: var(--sg-paper);
+  color: var(--sg-ink-2);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.history-toolbar__button:hover:not(:disabled) {
+  border-color: var(--sg-rule-strong);
+  color: var(--sg-ink);
+}
+
+.history-toolbar__button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.history-start {
+  margin: 0 0 24px;
+  color: var(--sg-ink-3);
+  font-size: 11px;
   text-align: center;
+}
+
+/* ==================== 空状态 ==================== */
+
+.chat-empty {
+  padding: clamp(26px, 7vh, 74px) 0 24px;
+}
+
+.chat-empty__label {
+  margin: 0 0 14px;
+  color: var(--sg-signal);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+}
+
+.chat-empty h2 {
+  max-width: 560px;
+  margin: 0;
+  font-size: clamp(30px, 4vw, 44px);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 1.16;
+}
+
+.chat-empty__lead {
+  max-width: 540px;
+  margin: 18px 0 0;
+  color: var(--sg-ink-2);
+  font-size: 13.5px;
+  line-height: 1.85;
+}
+
+.chat-empty__prompt-label {
+  margin: 30px 0 9px;
+  color: var(--sg-ink-3);
+  font-size: 10.5px;
+  letter-spacing: 0.1em;
+}
+
+.prompt-list {
+  border-top: 1px solid var(--sg-rule-strong);
+}
+
+.prompt {
+  display: block;
+  width: 100%;
+  padding: 13px 2px;
+  border: 0;
+  border-bottom: 1px solid var(--sg-rule);
+  background: none;
+  color: var(--sg-ink);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.55;
+  text-align: left;
+  cursor: pointer;
+  transition: color 0.15s ease, padding-left 0.15s ease;
+}
+
+.prompt:hover:not(:disabled) {
+  padding-left: 8px;
+  color: var(--sg-signal);
+}
+
+.prompt:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.chat-empty__index {
+  display: none;
   margin-top: 20px;
 }
 
-/* 聊天区 */
-.chat-panel {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 12px;
-  background: var(--el-bg-color);
-  overflow: hidden;
-}
-.messages {
-  flex: 1;
-  overflow-y: auto;
-  overflow-anchor: none;
-  padding: 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+/* ==================== 消息 ==================== */
+
+.msg {
+  margin: 0 0 32px;
 }
 
-.messages-content {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+.msg:last-child {
+  margin-bottom: 0;
 }
-.history-toolbar, .history-start {
-  text-align: center;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+
+.msg--user {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 36px;
+}
+
+.msg__user-text {
+  max-width: 78%;
   margin: 0;
-}
-
-.recovery-notice {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 8px;
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-/* 欢迎空态 */
-.welcome {
-  margin: auto;
-  text-align: center;
-  max-width: 420px;
-}
-.welcome-icon {
-  font-size: 40px;
-  margin-bottom: 8px;
-}
-.welcome h3 {
-  margin: 0 0 8px;
-}
-.welcome p {
-  margin: 0 0 20px;
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
-  line-height: 1.6;
-}
-.suggest-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.suggest-item {
-  font-family: inherit;
-  font-size: 13px;
-  padding: 11px 16px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 10px;
-  background: var(--el-bg-color);
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-.suggest-item:hover {
-  border-color: var(--el-color-primary-light-5);
-  color: var(--el-color-primary);
-}
-
-/* 气泡 */
-.bubble {
-  display: flex;
-  flex-direction: column;
-  max-width: 82%;
-  min-width: 0;
+  padding: 11px 14px;
+  border-radius: 2px;
+  background: var(--sg-ink);
+  color: #ffffff;
+  font-size: 14px;
+  line-height: 1.72;
   overflow-wrap: anywhere;
-}
-.bubble.user {
-  align-self: flex-end;
-}
-.bubble.user .bubble-body {
-  background: var(--el-color-primary);
-  color: #fff;
-  border-radius: 14px 14px 4px 14px;
-  padding: 10px 14px;
-  font-size: 14px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-}
-.bubble.assistant {
-  align-self: flex-start;
-  width: 82%;
-}
-.bubble.assistant .bubble-body {
-  background: var(--el-fill-color-light);
-  border-radius: 14px 14px 14px 4px;
-  padding: 10px 14px;
-  font-size: 14px;
-  line-height: 1.7;
   white-space: pre-wrap;
 }
 
-/* 状态行 */
-.status-line {
+.msg--coach {
+  padding-top: 2px;
+}
+
+.msg__head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
-  padding: 4px 2px;
-}
-.spinner {
-  width: 13px;
-  height: 13px;
-  border: 2px solid var(--el-color-primary-light-7);
-  border-top-color: var(--el-color-primary);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-  flex: none;
-}
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
-
-/* 工具调用 */
-.tool-calls {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
+  gap: 10px;
   margin-bottom: 8px;
 }
-.tool-chip {
-  min-width: 0;
-  max-width: 100%;
+
+.msg__author {
+  color: var(--sg-ink-2);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+}
+
+.msg__writing {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--sg-signal);
+  font-size: 10.5px;
+}
+
+.msg__writing.is-muted {
+  color: var(--sg-ink-3);
+}
+
+.msg__writing-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: sg-pulse 1.4s ease-in-out infinite;
+}
+
+.msg__status {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+  margin: 0 0 10px;
+  color: var(--sg-ink-3);
   font-size: 12px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: var(--el-fill-color-lighter);
-  border: 1px solid var(--el-border-color-lighter);
+  line-height: 1.6;
 }
-.tool-dot {
-  width: 8px;
-  height: 8px;
+
+.recovery-note {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 10px 0;
+  padding: 9px 12px;
+  border-left: 2px solid var(--sg-yellow);
+  background: var(--sg-paper);
+}
+
+.recovery-note__text {
+  margin: 0;
+  color: var(--sg-ink-2);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+/* ==================== 执行过程 ==================== */
+
+.tool-log {
+  margin: 16px 0 0;
+  padding: 8px 0;
+  border-top: 1px solid var(--sg-rule);
+  border-bottom: 1px solid var(--sg-rule);
+}
+
+.tool-log__label {
+  margin: 0 0 4px;
+  color: var(--sg-ink-3);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+}
+
+.tool-log__row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0;
+  color: var(--sg-ink-2);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.tool-log__dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
-  flex: none;
-  background: var(--el-color-warning);
+  background: var(--sg-ink-3);
 }
-.tool-dot.success { background: var(--el-color-success); }
-.tool-dot.failed { background: var(--el-color-danger); }
-.tool-name {
-  flex: none;
-  white-space: nowrap;
-  font-family: 'SF Mono', Menlo, Consolas, monospace;
-  color: var(--el-text-color-regular);
+
+.tool-log__dot.success {
+  background: var(--sg-positive);
 }
-.tool-summary {
+
+.tool-log__dot.failed {
+  background: var(--sg-signal);
+}
+
+.tool-log__dot.running {
+  background: var(--sg-yellow);
+  animation: sg-pulse 1.4s ease-in-out infinite;
+}
+
+.tool-log__name {
+  flex: none;
+}
+
+.tool-log__summary {
   min-width: 0;
-  color: var(--el-text-color-secondary);
   overflow: hidden;
+  color: var(--sg-ink-3);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.tool-ms {
+
+.tool-log__ms {
   flex: none;
-  white-space: nowrap;
   margin-left: auto;
-  color: var(--el-text-color-placeholder);
+  color: var(--sg-ink-3);
+  font-variant-numeric: tabular-nums;
 }
 
-@media (max-width: 640px) {
-  .tool-chip { flex-wrap: wrap; }
-  .tool-summary {
-    order: 1;
-    flex-basis: 100%;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-}
+/* ==================== 草稿文件 ==================== */
 
-/* 计划预览卡 */
-.preview-card {
-  min-width: 0;
-  max-width: 100%;
-  white-space: normal;
+.doc {
+  margin-top: 22px;
+  padding: 15px 17px 17px;
   overflow-wrap: anywhere;
+  border: 1px solid var(--sg-rule-strong);
+  background: var(--sg-paper);
+}
+
+.doc--done {
+  border-color: #b8cbbf;
+}
+
+.doc--muted {
+  border-color: var(--sg-rule);
+}
+
+.doc__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--sg-rule);
+}
+
+.doc__kind {
+  margin: 0;
+  color: var(--sg-ink);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.doc__sub {
+  margin: 4px 0 0;
+  color: var(--sg-ink-3);
+  font-size: 10.5px;
+}
+
+.doc__stamp {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 8px;
+  border: 1px solid currentColor;
+  color: var(--sg-signal);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  transform: rotate(-2deg);
+}
+
+.doc__stamp--done {
+  color: var(--sg-positive);
+}
+
+.doc__stamp--busy,
+.doc__stamp--alert {
+  color: var(--sg-yellow);
+}
+
+.doc__stamp--muted {
+  color: var(--sg-ink-3);
+}
+
+.doc__preference {
+  padding: 13px 0 3px;
+  border-bottom: 1px solid var(--sg-rule);
+}
+
+.doc__preference-name {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.doc__summary {
+  margin: 12px 0 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.7;
+}
+
+.doc__context {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 8px 0 0;
+  color: var(--sg-ink-2);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.doc__context-date {
+  color: var(--sg-ink);
+  font-family: var(--sg-font-display);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.doc__adjust {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--sg-rule);
+}
+
+.doc__section-title {
+  margin: 0 0 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.doc__meta {
+  margin: 0;
+  color: var(--sg-ink-3);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.doc__move {
+  margin: 7px 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.doc__adjust > p:not(.doc__section-title):not(.doc__meta):not(.doc__move) {
+  margin: 5px 0;
+  color: var(--sg-ink-2);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.doc__changes {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.doc__changes li {
+  display: grid;
+  gap: 3px;
+  padding: 8px 0;
+  border-top: 1px solid var(--sg-rule);
+  color: var(--sg-ink-2);
+  font-size: 11.5px;
   line-height: 1.65;
+}
+
+.doc__changes strong {
+  color: var(--sg-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.doc__history {
+  color: var(--sg-ink-3);
+}
+
+.doc__list {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--sg-rule);
+}
+
+.doc__list-label {
+  margin: 0 0 4px;
+  color: var(--sg-ink-3);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+}
+
+.doc__list ul {
+  margin: 0;
+  padding-left: 1.2em;
+  color: var(--sg-ink-2);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.doc__list li + li {
+  margin-top: 3px;
+}
+
+.doc__note {
+  margin: 10px 0 0;
+  color: var(--sg-ink-2);
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+
+.doc__error {
+  margin: 9px 0 0;
+  color: var(--sg-signal);
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+
+.doc__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 13px;
+}
+
+.doc__links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
   margin-top: 10px;
-  border: 1px solid var(--el-color-warning-light-7);
-  border-radius: 12px;
-  padding: 14px;
-  background: var(--el-color-warning-light-9);
+}
+
+.doc__links--error {
+  padding-top: 11px;
+  border-top: 1px solid var(--sg-rule);
+}
+
+.doc__retry {
+  margin-top: 10px;
+}
+
+.doc :deep(.workout-draft-detail) {
+  margin-top: 12px;
+  padding-top: 11px;
+  border-top-color: var(--sg-rule);
+  font-size: 12.5px;
+}
+
+.doc :deep(.draft-heading) {
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.doc :deep(.draft-overview),
+.doc :deep(.draft-exercise-metrics) {
+  gap: 7px 10px;
+}
+
+.doc :deep(.draft-overview dt),
+.doc :deep(.draft-exercise-metrics dt) {
+  color: var(--sg-ink-3);
+  font-size: 10.5px;
+}
+
+.doc :deep(.draft-day) {
+  border-color: var(--sg-rule);
+  border-radius: 0;
+  background: var(--sg-surface);
+}
+
+.doc :deep(.draft-day-head h5) {
+  font-size: 12.5px;
+}
+
+.doc :deep(.draft-exercise + .draft-exercise) {
+  border-top-color: var(--sg-rule);
+}
+
+.doc :deep(.draft-caption),
+.doc :deep(.draft-note),
+.doc :deep(.draft-duration) {
+  color: var(--sg-ink-3);
+  font-size: 11px;
+}
+
+.doc :deep(.draft-name-warning button) {
+  color: var(--sg-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.doc :deep(.meal-plan-draft),
+.doc :deep(.meal-draft) {
+  margin-top: 12px;
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+.doc :deep(.meal-plan-draft__meal) {
+  border-inline-start-color: var(--sg-rule-strong);
+}
+
+.doc :deep(.portion-notes) {
+  border-radius: 0;
+  background: var(--sg-surface);
+  color: var(--sg-ink-3);
+  font-size: 11px;
+}
+
+/* ==================== 来源与反馈 ==================== */
+
+.msg__sources {
+  margin-top: 15px;
+  padding-top: 9px;
+  border-top: 1px solid var(--sg-rule);
+}
+
+.msg__sources-label {
+  margin: 0 0 5px;
+  color: var(--sg-ink-3);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+}
+
+.msg__source-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
 }
-.preview-card.settled {
-  border-color: var(--el-border-color-lighter);
-  background: var(--el-fill-color-lighter);
+
+.msg__source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  color: var(--sg-ink-2);
+  font-size: 11px;
+  line-height: 1.6;
+  text-decoration: none;
 }
-.preview-head {
+
+.msg__source {
+  overflow-wrap: anywhere;
+}
+
+a.msg__source {
+  text-decoration: underline;
+  text-decoration-color: var(--sg-rule-strong);
+  text-underline-offset: 3px;
+}
+
+a.msg__source:hover {
+  color: var(--sg-signal);
+  text-decoration-color: var(--sg-signal);
+}
+
+.msg__source-meta {
+  color: var(--sg-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.msg__foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.msg__feedback-q {
+  color: var(--sg-ink-3);
+  font-size: 10.5px;
+}
+
+/* ==================== 归档与输入区 ==================== */
+
+.archive-note {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 26px;
+  border-top: 1px solid var(--sg-rule);
+  background: var(--sg-paper);
+}
+
+.archive-note p {
+  margin: 0;
+  color: var(--sg-ink-2);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.composer {
+  flex: none;
+  padding: 13px 26px 15px;
+  border-top: 1px solid var(--sg-rule-strong);
+  background: var(--sg-surface);
+}
+
+.composer__inner {
+  width: min(100%, 820px);
+  margin: 0 auto;
+}
+
+.composer__input {
+  display: block;
+  width: 100%;
+  min-height: 46px;
+  max-height: 168px;
+  padding: 10px 2px;
+  overflow-y: auto;
+  border: 0;
+  border-bottom: 1px solid var(--sg-rule);
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  color: var(--sg-ink);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.65;
+  resize: none;
+}
+
+.composer__input::placeholder {
+  color: var(--sg-ink-3);
+}
+
+.composer__input:focus {
+  border-bottom-color: var(--sg-ink);
+}
+
+.composer__input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.composer__foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 14px;
+  gap: 12px;
+  margin-top: 9px;
 }
-.preview-head b {
-  min-width: 0;
-  flex: 1;
-}
-.preview-head :deep(.el-tag) {
-  flex-shrink: 0;
-}
-.preview-line {
-  min-width: 0;
-  font-size: 13px;
-  color: var(--el-text-color-regular);
-}
-.preview-warnings {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  font-size: 12px;
-  color: var(--el-color-danger);
-}
-.preview-warnings > div,
-.preview-assumptions > span {
-  min-width: 0;
-  max-width: 100%;
-}
-.preview-assumptions {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--el-text-color-placeholder);
-}
-.adjustment-preview {
-  padding: 12px 16px;
-  margin: 8px 0;
-  border: 1px solid var(--el-border-color);
-  border-radius: 8px;
-}
-.adjustment-preview h4 { margin: 0 0 4px; }
-.adjustment-preview p { margin: 0; color: var(--el-text-color-secondary); }
-.adjustment-preview ul { margin: 8px 0 0; padding: 0; list-style: none; }
-.adjustment-preview li { display: flex; flex-wrap: wrap; gap: 4px 12px; overflow-wrap: anywhere; }
-.adjustment-history { flex-basis: 100%; }
 
-.preview-actions {
-  display: flex;
-  gap: 10px;
-  margin-top: 4px;
-  flex-wrap: wrap;
-  align-items: center;
-}
-.preview-actions :deep(.el-button + .el-button) {
-  margin-left: 0;
-}
-.preview-hint,
-.preview-error {
+.composer__hint {
   margin: 0;
-  font-size: 12px;
-  line-height: 1.7;
-  overflow-wrap: anywhere;
-}
-.preview-hint {
-  color: var(--el-text-color-secondary);
-}
-.preview-error {
-  color: var(--el-color-danger);
-}
-.preview-link {
-  color: var(--el-color-primary);
-  font-size: 13px;
-  text-decoration: none;
-}
-.preview-link:hover {
-  text-decoration: underline;
-}
-.regenerate-btn {
-  align-self: flex-start;
+  color: var(--sg-ink-3);
+  font-size: 10.5px;
 }
 
-/* 来源引用 */
-.sources {
-  margin-top: 8px;
-  display: flex;
-  flex-wrap: wrap;
+.composer__send {
+  min-width: 96px;
+  min-height: 40px;
+  margin-left: auto;
+}
+
+/* ==================== 基础控件 ==================== */
+
+.btn {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
-}
-.sources-label {
-  color: var(--el-text-color-placeholder);
-}
-.source-chip {
-  overflow-wrap: anywhere;
-  padding: 3px 10px;
-  border-radius: 999px;
-  background: var(--el-fill-color-light);
-  border: 1px solid var(--el-border-color-lighter);
-  color: var(--el-text-color-secondary);
-}
-
-a.source-chip:hover, a.source-chip:focus-visible {
-  color: var(--el-color-primary);
-}
-
-/* 消息操作 */
-.msg-actions {
-  margin-top: 6px;
-}
-.action-btn {
-  font-family: inherit;
-  font-size: 12px;
-  color: var(--el-text-color-placeholder);
-  background: none;
-  border: none;
-  cursor: pointer;
-  padding: 2px 4px;
-}
-.action-btn:hover {
-  color: var(--el-color-primary);
-}
-
-/* 输入区 */
-.input-bar {
-  display: flex;
-  gap: 10px;
-  align-items: flex-end;
-  padding: 14px 16px;
-  border-top: 1px solid var(--el-border-color-lighter);
-  background: var(--el-bg-color);
-}
-.input-bar .el-textarea {
-  flex: 1;
-}
-
-/* 反馈弹窗 */
-.rating-row {
-  display: flex;
   justify-content: center;
-  margin-bottom: 16px;
+  gap: 6px;
+  min-height: 38px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
-@media (max-width: 768px) {
+.btn--ink {
+  border-color: var(--sg-ink);
+  background: var(--sg-ink);
+  color: #ffffff;
+}
+
+.btn--ink:hover:not(:disabled) {
+  border-color: var(--sg-signal);
+  background: var(--sg-signal);
+}
+
+.btn--line {
+  border-color: var(--sg-rule-strong);
+  background: transparent;
+  color: var(--sg-ink);
+}
+
+.btn--line:hover:not(:disabled) {
+  border-color: var(--sg-ink);
+}
+
+.btn--quiet {
+  min-height: 34px;
+  padding: 0 8px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--sg-ink-2);
+}
+
+.btn--quiet:hover:not(:disabled) {
+  color: var(--sg-ink);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.text-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--sg-ink);
+  font: inherit;
+  font-size: 11.5px;
+  text-decoration: underline;
+  text-decoration-color: var(--sg-rule-strong);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.text-link:hover:not(:disabled) {
+  color: var(--sg-signal);
+  text-decoration-color: var(--sg-signal);
+}
+
+.text-link:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.spinner {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid var(--sg-rule-strong);
+  border-top-color: var(--sg-signal);
+  border-radius: 50%;
+  animation: sg-spin 0.7s linear infinite;
+}
+
+@keyframes sg-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes sg-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+/* ==================== 反馈弹窗 ==================== */
+
+.fb {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(22, 32, 27, 0.42);
+}
+
+.fb__panel {
+  width: min(100%, 430px);
+  outline: none;
+  padding: 22px 22px 20px;
+  border: 1px solid var(--sg-rule-strong);
+  border-top: 3px solid var(--sg-ink);
+  background: var(--sg-surface);
+  box-shadow: 0 20px 60px rgba(22, 32, 27, 0.2);
+}
+
+.fb__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.fb__kicker {
+  margin: 0 0 5px;
+  color: var(--sg-signal);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+}
+
+.fb__head h2 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.fb__close {
+  width: 36px;
+  height: 36px;
+  margin: -6px -6px 0 0;
+  border: 0;
+  background: none;
+  color: var(--sg-ink-2);
+  font: inherit;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.fb__rating {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 20px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--sg-rule);
+}
+
+.fb__star {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--sg-rule-strong);
+  font-size: 26px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.12s ease;
+}
+
+.fb__star.is-on {
+  color: var(--sg-yellow);
+}
+
+.fb__star:hover:not(:disabled) {
+  color: var(--sg-yellow);
+}
+
+.fb__star:disabled {
+  cursor: default;
+}
+
+.fb__rating-text {
+  margin-left: 6px;
+  color: var(--sg-ink-3);
+  font-size: 11px;
+}
+
+.fb__comment {
+  display: block;
+  width: 100%;
+  min-height: 84px;
+  margin-top: 14px;
+  padding: 9px 10px;
+  border: 1px solid var(--sg-rule);
+  border-radius: 2px;
+  outline: none;
+  background: var(--sg-surface);
+  color: var(--sg-ink);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.7;
+  resize: vertical;
+}
+
+.fb__comment:focus {
+  border-color: var(--sg-ink);
+}
+
+.fb__hint {
+  margin: 9px 0 0;
+  color: var(--sg-ink-3);
+  font-size: 11px;
+}
+
+.fb__error {
+  margin: 9px 0 0;
+  color: var(--sg-signal);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.fb__foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.fb :focus-visible {
+  outline: 2px solid var(--sg-signal);
+  outline-offset: 2px;
+}
+
+/* ==================== 响应式 ==================== */
+
+@media (max-width: 1080px) {
+  .agent-shell {
+    grid-template-columns: 252px minmax(0, 1fr);
+    gap: 20px;
+    padding: 16px 24px 20px;
+  }
+
+  .chat-head {
+    padding: 17px 22px 14px;
+  }
+
+  .chat-stream {
+    padding: 22px 24px 26px;
+  }
+
+  .composer {
+    padding: 12px 22px 14px;
+  }
+
+  .revision-context,
+  .archive-note {
+    padding-right: 22px;
+    padding-left: 22px;
+  }
+}
+
+@media (max-width: 900px) {
   .agent-page {
-    flex-direction: column;
-    height: auto;
+    height: 100vh;
+    height: 100dvh;
   }
-  .conv-panel {
-    width: 100%;
-    flex-direction: row;
-    align-items: center;
+
+  .agent-shell {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    height: calc(100vh - 62px);
+    height: calc(100dvh - 62px);
+    padding: 0;
   }
-  .new-btn {
-    width: auto;
-    flex: none;
+
+  .index-scrim {
+    display: block;
+    position: fixed;
+    inset: 62px 0 0;
+    z-index: 35;
+    background: rgba(22, 32, 27, 0.36);
   }
-  .conv-list {
-    flex-direction: row;
-    overflow-x: auto;
+
+  .agent-index {
+    position: fixed;
+    top: 62px;
+    bottom: 0;
+    left: 0;
+    z-index: 40;
+    width: min(86vw, 340px);
+    padding: 16px 18px 14px;
+    border-right: 1px solid var(--sg-rule-strong);
+    background: var(--sg-paper);
+    box-shadow: 14px 0 40px rgba(22, 32, 27, 0.16);
+    transform: translateX(-100%);
+    transition: transform 0.22s ease;
   }
-  .conv-row {
-    flex: none;
-    max-width: 180px;
+
+  .agent-index.is-open {
+    transform: translateX(0);
   }
-  .chat-panel {
-    height: 70vh;
+
+  .agent-page .chat-index-toggle,
+  .agent-page .chat-new {
+    display: inline-flex;
   }
-  .bubble.assistant {
-    width: 100%;
-    max-width: 100%;
+
+  .index-head__close {
+    display: block;
+  }
+
+  .agent-chat {
+    height: 100%;
+    border-right: 0;
+    border-bottom: 0;
+    border-left: 0;
+    border-top: 2px solid var(--sg-ink);
+  }
+
+  .chat-head {
+    padding: 13px 18px 11px;
+  }
+
+  .chat-kicker {
+    font-size: 10px;
+  }
+
+  .chat-title {
+    max-width: none;
+    font-size: 17px;
+  }
+
+  .chat-sub {
+    display: none;
+  }
+
+  .chat-stream {
+    padding: 18px 18px 22px;
+  }
+
+  .chat-empty {
+    padding-top: clamp(22px, 7vh, 56px);
+  }
+
+  .chat-empty h2 {
+    font-size: 32px;
+  }
+
+  .chat-empty__index {
+    display: inline-flex;
+  }
+
+  .revision-context,
+  .archive-note {
+    padding-right: 18px;
+    padding-left: 18px;
+  }
+
+  .composer {
+    padding: 10px 16px max(10px, env(safe-area-inset-bottom));
+  }
+
+  .composer__hint {
+    display: none;
+  }
+
+  .msg__user-text {
+    max-width: 88%;
+  }
+
+  .doc {
+    padding: 13px 14px 15px;
+  }
+}
+
+@media (max-width: 600px) {
+  .chat-title-row {
+    gap: 6px;
+  }
+
+  .chat-title {
+    font-size: 16px;
+  }
+
+  .chat-status {
+    display: none;
+  }
+
+  .chat-head__actions {
+    gap: 2px;
+  }
+
+  .chat-empty h2 {
+    font-size: 28px;
+  }
+
+  .chat-empty__lead {
+    font-size: 13px;
+  }
+
+  .chat-empty__prompt-label {
+    margin-top: 24px;
+  }
+
+  .prompt {
+    font-size: 13px;
+  }
+
+  .doc__head {
+    flex-wrap: wrap;
+  }
+
+  .doc__stamp {
+    transform: none;
+  }
+
+  .msg {
+    margin-bottom: 26px;
+  }
+
+  .msg--user {
+    margin-top: 30px;
+  }
+
+  .doc__actions .btn {
+    flex: 1 1 auto;
+  }
+
+  .fb {
+    padding: 14px;
+  }
+
+  .fb__panel {
+    padding: 18px 16px 16px;
+  }
+}
+
+@media (max-height: 700px) {
+  .chat-empty {
+    padding-top: 18px;
+  }
+
+  .chat-head {
+    padding-top: 11px;
+    padding-bottom: 10px;
+  }
+
+  .chat-kicker {
+    display: none;
+  }
+
+  .chat-head__actions .btn {
+    min-height: 32px;
+  }
+}
+
+@media (hover: none) {
+  .index-row__menu {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-page *,
+  .agent-page *::before,
+  .agent-page *::after,
+  .fb *,
+  .fb *::before,
+  .fb *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }
 </style>

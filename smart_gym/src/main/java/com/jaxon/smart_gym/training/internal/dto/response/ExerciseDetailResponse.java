@@ -13,6 +13,9 @@ public record ExerciseDetailResponse(
         String difficulty,
         Integer defaultRestSeconds,
         List<String> contraindications,
+        Long coverAssetId,
+        String coverUrl,
+        java.time.Instant coverUrlExpiresAt,
         String thumbnailUrl
 ) {
 }

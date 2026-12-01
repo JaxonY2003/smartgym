@@ -1,0 +1,100 @@
+/* SmartGym Copilot 设计基座（新版首页使用）
+   只定义字体与设计变量，不覆盖现有页面的 Element Plus 样式。 */
+
+@font-face {
+  font-family: 'Barlow Condensed';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('../assets/fonts/barlow-condensed-400.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Barlow Condensed';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('../assets/fonts/barlow-condensed-500.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Barlow Condensed';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('../assets/fonts/barlow-condensed-600.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Barlow Condensed';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('../assets/fonts/barlow-condensed-700.woff2') format('woff2');
+}
+
+:root {
+  --sg-paper: #f4f5f0;
+  --sg-surface: #ffffff;
+  --sg-ink: #16201b;
+  --sg-ink-2: #525d56;
+  --sg-ink-3: #626d65;
+  --sg-rule: #d9ddd4;
+  --sg-rule-strong: #b9c0b6;
+  --sg-signal: #c33a2d;
+  --sg-signal-soft: #f2dcd7;
+  --sg-positive: #2c7155;
+  --sg-blue: #376a9c;
+  --sg-yellow: #b07d1f;
+
+  --sg-font-display: 'Barlow Condensed', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', sans-serif;
+  --sg-font-body: 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC',
+    'Microsoft YaHei', system-ui, sans-serif;
+
+  --sg-container: 1240px;
+  --sg-gutter: 40px;
+}
+
+.sg-home {
+  min-height: 100vh;
+  font-family: var(--sg-font-body);
+  color: var(--sg-ink);
+  background: var(--sg-paper);
+}
+
+.sg-home *,
+.sg-home *::before,
+.sg-home *::after {
+  box-sizing: border-box;
+}
+
+.sg-home :focus-visible {
+  outline: 2px solid var(--sg-signal);
+  outline-offset: 3px;
+}
+
+.sg-home .sg-display {
+  font-family: var(--sg-font-display);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+  letter-spacing: 0.01em;
+}
+
+.sg-home .sg-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 900px) {
+  :root {
+    --sg-gutter: 22px;
+  }
+}

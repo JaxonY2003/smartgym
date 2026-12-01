@@ -38,6 +38,9 @@ async function openChat(t, sources) {
     if (!url.pathname.startsWith('/api/')) return route.continue()
     const path = url.pathname.replace('/api/v1', '')
     const respond = data => route.fulfill({ json: { success: true, code: 'OK', message: 'OK', data } })
+    if (/^\/agent\/conversations\/[^/]+$/.test(path) && req.method() === 'GET') {
+      return respond({ id: path.split('/').pop(), status: 'ACTIVE', workoutRevision: null, createdAt })
+    }
     if (path === '/auth/me') return respond({ id: 7, account: 'mock', displayName: '引用验收', roles: ['MEMBER'], createdAt })
     if (path === '/agent/conversations') return respond(pageData([{ id: conversationId, title: '引用验收会话', status: 'ACTIVE', createdAt }]))
     if (path === `/agent/runs/${runId}`) return respond({ runId, conversationId, status: 'COMPLETED', intent: 'FITNESS_QA',

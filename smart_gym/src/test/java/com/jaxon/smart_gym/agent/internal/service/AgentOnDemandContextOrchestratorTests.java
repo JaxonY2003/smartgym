@@ -59,7 +59,7 @@ class AgentOnDemandContextOrchestratorTests {
     private final AgentTaskRunner runner = mock(AgentTaskRunner.class);
     private final ExercisePreferencePreviewService exercisePreferencePreviews = mock(ExercisePreferencePreviewService.class);
     private final AgentRunOrchestrator orchestrator = new AgentRunOrchestrator(mock(RefreshTokenService.class),
-            transactions, new AgentPromptBuilder(), gateway, loader, history, classifier, resolver, candidates, drafts, validator, runner, taskStates, mealPreview, mock(AgentMealPlanDraftService.class), mock(KnowledgeRetriever.class), mock(WorkoutAdjustmentService.class), exercisePreferencePreviews);
+            transactions, new AgentPromptBuilder(), gateway, loader, history, classifier, resolver, candidates, drafts, validator, runner, taskStates, mealPreview, mock(AgentMealPlanDraftService.class), mock(KnowledgeRetriever.class), mock(WorkoutAdjustmentService.class), exercisePreferencePreviews, mock(WorkoutPlanRevisionService.class), mock(WorkoutRevisionResolver.class));
     private final List<Event> events = new ArrayList<>();
     private final AgentRunEventSink sink = (name, data) -> events.add(new Event(name, data));
 

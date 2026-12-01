@@ -23,6 +23,29 @@ class AgentMessageRequestFingerprintTests {
     @Autowired AgentMessageRequestFingerprint fingerprint;
 
     @Test
+    void revisionPlanAndVersionArePartOfBusinessIdempotency() {
+        var original = fingerprint.hash(revisionRequest(101L, 3));
+        assertEquals(original, fingerprint.hash(revisionRequest(101L, 3)));
+        assertNotEquals(original, fingerprint.hash(revisionRequest(102L, 3)));
+        assertNotEquals(original, fingerprint.hash(revisionRequest(101L, 4)));
+        assertNotEquals(original, fingerprint.hash(request("正文", "id", context())));
+    }
+
+    @Test
+    void invalidRevisionAndMixedOperationsAreRejected() {
+        assertInvalid(revisionRequest(0L, 3));
+        assertInvalid(revisionRequest(101L, 0));
+        assertInvalid(new SendMessageRequest("正文", "id", new SendMessageRequest.MessageContext(
+                "2026-11-18", "Asia/Shanghai", new SendMessageRequest.WorkoutAdjustmentRef(1L, 2L),
+                new SendMessageRequest.WorkoutRevisionRef(101L, 3))));
+    }
+
+    private static SendMessageRequest revisionRequest(Long plan, Integer version) {
+        return new SendMessageRequest("正文", "id", new SendMessageRequest.MessageContext(
+                "2026-11-18", "Asia/Shanghai", null, new SendMessageRequest.WorkoutRevisionRef(plan, version)));
+    }
+
+    @Test
     void validRequestUsesInjectedJsonMapperAndHasStableHash() {
         var first = fingerprint.hash(request("正文", "client-1", context()));
         assertTrue(first.matches("[0-9a-f]{64}"));

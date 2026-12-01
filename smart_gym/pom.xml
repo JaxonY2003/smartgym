@@ -22,6 +22,8 @@
         <spring-ai.version>2.0.2</spring-ai.version>
         <mybatis-plus.version>3.5.18.1</mybatis-plus.version>
         <springdoc.version>3.2.0</springdoc.version>
+        <minio.version>9.0.4</minio.version>
+        <okhttp.version>5.5.1</okhttp.version>
     </properties>
 
     <dependencyManagement>
@@ -100,6 +102,20 @@
             <groupId>org.flywaydb</groupId>
             <artifactId>flyway-mysql</artifactId>
             <scope>runtime</scope>
+        </dependency>
+
+        <!-- 对象存储客户端；服务端地址和凭据通过运行配置提供 -->
+        <dependency>
+            <groupId>io.minio</groupId>
+            <artifactId>minio</artifactId>
+            <version>${minio.version}</version>
+        </dependency>
+
+        <!-- OkHttp 5 的 Maven 多平台根包不含 JVM 类，MinIO 需要显式 JVM 实现。 -->
+        <dependency>
+            <groupId>com.squareup.okhttp3</groupId>
+            <artifactId>okhttp-jvm</artifactId>
+            <version>${okhttp.version}</version>
         </dependency>
 
         <!-- 默认采用 OpenAI 兼容接口；模型地址与密钥在运行配置中提供 -->

@@ -5,7 +5,24 @@ export interface AgentConversation {
   id: string
   title: string
   status: 'ACTIVE' | 'ARCHIVED'
+  /** 会话详情中尚待补充、可继续的训练日修订。 */
+  workoutRevision?: WorkoutRevisionRef | null
   createdAt: string
+}
+
+export interface AgentFeedback {
+  messageId: string
+  rating: number
+  tags: string[]
+  comment: string | null
+  createdAt: string
+}
+
+export interface SubmitAgentFeedbackRequest {
+  messageId: string
+  rating: number
+  tags?: string[]
+  comment?: string
 }
 
 export interface AgentMessage {
@@ -13,6 +30,7 @@ export interface AgentMessage {
   conversationId: string
   runId: string | null
   sequenceNo: number
+  feedback: AgentFeedback | null
   role: 'USER' | 'ASSISTANT' | 'SYSTEM' | 'TOOL'
   content: string
   createdAt: string
@@ -33,6 +51,7 @@ export interface SendMessageRequest {
     date: string
     timezone: string
     workoutAdjustment?: WorkoutAdjustmentRef
+    workoutRevision?: WorkoutRevisionRef
   }
 }
 
@@ -100,6 +119,7 @@ export interface AgentMealNutrition {
 }
 
 export interface AgentMealRecordDraft {
+  portionNotes?: string[]
   eatenAt: string
   mealType: 'BREAKFAST' | 'LUNCH' | 'DINNER' | 'SNACK'
   items: {
@@ -157,7 +177,22 @@ export interface AgentExercisePreferenceDraft {
   exerciseName: string
 }
 
+export interface WorkoutRevisionRef {
+  planId: number
+  planVersion: number
+}
+
+export interface WorkoutPlanRevision {
+  basePlanId: number
+  basePlanVersion: number
+  baseDayId: number
+  beforeDayOfWeek: number
+  afterDayOfWeek: number
+  saveMode?: 'UPDATE_DRAFT' | 'CREATE_REVISION' | null
+}
+
 export interface AgentDraftContent {
+  revision?: WorkoutPlanRevision
   exercisePreference?: AgentExercisePreferenceDraft
   adjustment?: WorkoutAdjustmentPreview
   workoutMealLink?: AgentWorkoutMealLink

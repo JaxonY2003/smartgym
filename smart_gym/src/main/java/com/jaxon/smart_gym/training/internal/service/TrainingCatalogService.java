@@ -6,6 +6,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+
+import com.jaxon.smart_gym.media.internal.MediaAssetService;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -44,6 +47,7 @@ public class TrainingCatalogService {
     private final EquipmentMapper equipmentMapper;
     private final ExerciseEquipmentMapper exerciseEquipmentMapper;
     private final JsonMapper objectMapper;
+    private final MediaAssetService media;
 
     public TrainingCatalogService(
             ExerciseMapper exerciseMapper,
@@ -51,13 +55,14 @@ public class TrainingCatalogService {
             ExerciseMuscleMapper exerciseMuscleMapper,
             EquipmentMapper equipmentMapper,
             ExerciseEquipmentMapper exerciseEquipmentMapper,
-            JsonMapper objectMapper) {
+            JsonMapper objectMapper, MediaAssetService media) {
         this.exerciseMapper = exerciseMapper;
         this.muscleGroupMapper = muscleGroupMapper;
         this.exerciseMuscleMapper = exerciseMuscleMapper;
         this.equipmentMapper = equipmentMapper;
         this.exerciseEquipmentMapper = exerciseEquipmentMapper;
         this.objectMapper = objectMapper;
+        this.media = media;
     }
 
     @Transactional(readOnly = true)
@@ -165,8 +170,9 @@ public class TrainingCatalogService {
 
         Page<Exercise> result = exerciseMapper.selectPage(new Page<>(page, pageSize), query);
         AssociationData associations = loadAssociations(result.getRecords());
+        var covers = media.covers(result.getRecords().stream().map(Exercise::getCoverAssetId).filter(Objects::nonNull).toList());
         List<ExerciseListResponse> items = result.getRecords().stream()
-                .map(exercise -> toListResponse(exercise, associations))
+                .map(exercise -> toListResponse(exercise, associations, coverFor(exercise, covers)))
                 .toList();
         return PageResponse.of(items, result.getCurrent(), result.getSize(), result.getTotal());
     }
@@ -189,6 +195,7 @@ public class TrainingCatalogService {
                 .getOrDefault(exercise.getId(), List.of());
         List<EquipmentSummaryResponse> equipment = associations.equipmentByExercise()
                 .getOrDefault(exercise.getId(), List.of());
+        var cover = coverFor(exercise, media.covers(exercise.getCoverAssetId() == null ? List.of() : List.of(exercise.getCoverAssetId())));
         return new ExerciseDetailResponse(
                 exercise.getId(),
                 exercise.getName(),
@@ -200,7 +207,8 @@ public class TrainingCatalogService {
                 exercise.getDifficulty(),
                 exercise.getDefaultRestSeconds(),
                 parseContraindications(exercise.getContraindicationsJson()),
-                exercise.getThumbnailUrl());
+                exercise.getCoverAssetId(), cover.coverUrl(), cover.coverUrlExpiresAt(),
+                cover.coverUrl());
     }
 
     @Transactional(readOnly = true)
@@ -217,8 +225,9 @@ public class TrainingCatalogService {
 
         Page<Equipment> result = equipmentMapper.selectPage(
                 new Page<>(page, pageSize), query);
+        var covers = media.covers(result.getRecords().stream().map(Equipment::getCoverAssetId).filter(Objects::nonNull).toList());
         List<EquipmentResponse> items = result.getRecords().stream()
-                .map(this::toEquipmentResponse)
+                .map(equipment -> toEquipmentResponse(equipment, equipment.getCoverAssetId() == null ? MediaAssetService.Cover.EMPTY : covers.getOrDefault(equipment.getCoverAssetId(), MediaAssetService.Cover.EMPTY)))
                 .toList();
         return PageResponse.of(items, result.getCurrent(), result.getSize(), result.getTotal());
     }
@@ -232,7 +241,8 @@ public class TrainingCatalogService {
                     "器械不存在",
                     HttpStatus.NOT_FOUND);
         }
-        return toEquipmentResponse(equipment);
+        return toEquipmentResponse(equipment, equipment.getCoverAssetId() == null ? MediaAssetService.Cover.EMPTY
+                : media.covers(List.of(equipment.getCoverAssetId())).getOrDefault(equipment.getCoverAssetId(), MediaAssetService.Cover.EMPTY));
     }
 
     private AssociationData loadAssociations(List<Exercise> exercises) {
@@ -291,7 +301,7 @@ public class TrainingCatalogService {
                 .collect(java.util.stream.Collectors.toMap(Equipment::getId, equipment -> equipment));
     }
 
-    private ExerciseListResponse toListResponse(Exercise exercise, AssociationData associations) {
+    private ExerciseListResponse toListResponse(Exercise exercise, AssociationData associations, MediaAssetService.Cover cover) {
         return new ExerciseListResponse(
                 exercise.getId(),
                 exercise.getName(),
@@ -301,17 +311,23 @@ public class TrainingCatalogService {
                 exercise.getDifficulty(),
                 exercise.getDefaultRestSeconds(),
                 parseContraindications(exercise.getContraindicationsJson()),
-                exercise.getThumbnailUrl());
+                exercise.getCoverAssetId(), cover.coverUrl(), cover.coverUrlExpiresAt(),
+                cover.coverUrl());
     }
 
-    private EquipmentResponse toEquipmentResponse(Equipment equipment) {
+    private MediaAssetService.Cover coverFor(Exercise exercise, Map<Long, MediaAssetService.Cover> covers) {
+        if (exercise.getCoverAssetId() != null) return covers.getOrDefault(exercise.getCoverAssetId(), MediaAssetService.Cover.EMPTY);
+        return new MediaAssetService.Cover(exercise.getThumbnailUrl(), null);
+    }
+
+    private EquipmentResponse toEquipmentResponse(Equipment equipment, MediaAssetService.Cover cover) {
         return new EquipmentResponse(
                 equipment.getId(),
                 equipment.getName(),
                 equipment.getCategory(),
                 equipment.getStatus(),
                 equipment.getBrand(),
-                equipment.getDescription());
+                equipment.getDescription(), equipment.getCoverAssetId(), cover.coverUrl(), cover.coverUrlExpiresAt());
     }
 
     private List<String> parseContraindications(String json) {

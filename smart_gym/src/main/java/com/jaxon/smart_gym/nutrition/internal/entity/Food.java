@@ -12,6 +12,7 @@ import lombok.Setter;
 public class Food extends BaseEntity {
 
     private Long categoryId;
+    private Long coverAssetId;
     private String name;
     private String englishName;
     private String description;

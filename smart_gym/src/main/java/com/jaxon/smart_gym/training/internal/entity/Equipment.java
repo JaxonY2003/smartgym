@@ -11,6 +11,7 @@ import lombok.Setter;
 @TableName("equipment")
 public class Equipment extends BaseEntity {
 
+    private Long coverAssetId;
     private String name;
     private String category;
     private String brand;

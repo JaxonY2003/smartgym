@@ -1,0 +1,544 @@
+/* 管理后台新版页面共用的「资料台账」纸面样式。
+   全部规则收在 .sg-console 下，避免影响会员端页面里同名的 .stamp / .btn / .ledger。 */
+
+.sg-console.console-page {
+  min-height: 100%;
+  background: var(--sg-paper);
+  color: var(--sg-ink);
+  font-family: var(--sg-font-body);
+}
+
+.sg-console .console-main {
+  width: min(100% - 56px, 1240px);
+  margin: 0 auto;
+  padding: 30px 0 56px;
+}
+
+/* ---------- 抬头 ---------- */
+
+.sg-console .console-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 28px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--sg-rule-strong);
+}
+
+.sg-console .console-kicker {
+  margin: 0 0 8px;
+  color: var(--sg-ink-3);
+  font-size: 10px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+
+.sg-console .console-head__copy h1 {
+  margin: 0;
+  color: var(--sg-ink);
+  font-size: clamp(26px, 3vw, 34px);
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  line-height: 1.05;
+}
+
+.sg-console .console-lede {
+  max-width: 620px;
+  margin: 9px 0 0;
+  color: var(--sg-ink-2);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.sg-console .console-figures {
+  display: flex;
+  gap: 26px;
+  margin: 0;
+  flex: none;
+}
+
+.sg-console .console-figure {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 62px;
+}
+
+.sg-console .console-figure dt {
+  color: var(--sg-ink-3);
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.sg-console .console-figure dd {
+  margin: 0;
+  color: var(--sg-ink);
+  font-family: var(--sg-font-display);
+  font-size: 23px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.sg-console .console-figure__text {
+  font-family: var(--sg-font-body) !important;
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  line-height: 1.4 !important;
+  white-space: nowrap;
+}
+
+/* ---------- 分类标签 ---------- */
+
+.sg-console .console-tabs {
+  margin-top: 6px;
+}
+
+.sg-console .console-tabs .el-tabs__header {
+  margin: 0 0 22px;
+  border-bottom: 1px solid var(--sg-rule);
+}
+
+.sg-console .console-tabs .el-tabs__nav-wrap::after {
+  display: none;
+}
+
+.sg-console .console-tabs .el-tabs__item {
+  height: 46px;
+  padding: 0 22px 0 0;
+  color: var(--sg-ink-3);
+  font-size: 11.5px;
+}
+
+.sg-console .console-tabs .el-tabs__item:first-child {
+  padding-left: 0;
+}
+
+.sg-console .console-tabs .el-tabs__item.is-active {
+  color: var(--sg-ink);
+  font-weight: 600;
+}
+
+.sg-console .console-tabs .el-tabs__active-bar {
+  height: 2px;
+  background: var(--sg-signal);
+}
+
+/* ---------- 区块抬头 ---------- */
+
+.sg-console .section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+  padding-bottom: 11px;
+  border-bottom: 2px solid var(--sg-ink);
+}
+
+.sg-console .section-kicker {
+  margin: 0 0 6px;
+  color: var(--sg-ink-3);
+  font-size: 9.5px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.sg-console .section-head h2 {
+  margin: 0;
+  color: var(--sg-ink);
+  font-size: clamp(22px, 2.6vw, 28px);
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  line-height: 1.1;
+}
+
+.sg-console .section-count {
+  color: var(--sg-ink-3);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ---------- 工具栏 ---------- */
+
+.sg-console .console-toolbar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 16px 0 4px;
+  flex-wrap: wrap;
+}
+
+.sg-console .console-filters {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.sg-console .field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.sg-console .field__label {
+  color: var(--sg-ink-3);
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.sg-console .field__input {
+  width: 220px;
+}
+
+.sg-console .field__select {
+  width: 140px;
+}
+
+.sg-console .console-filters .el-input__wrapper,
+.sg-console .console-filters .el-select__wrapper {
+  padding: 1px 10px;
+  border-radius: 0;
+  background: var(--sg-surface);
+  box-shadow: 0 0 0 1px var(--sg-rule-strong) inset;
+}
+
+.sg-console .console-filters .el-input__wrapper.is-focus,
+.sg-console .console-filters .el-select__wrapper.is-focused {
+  box-shadow: 0 0 0 1px var(--sg-ink) inset;
+}
+
+.sg-console .console-filters .el-input__inner {
+  color: var(--sg-ink);
+  font-size: 12px;
+}
+
+/* ---------- 按钮 ---------- */
+
+.sg-console .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 0 15px;
+  border: 1px solid transparent;
+  border-radius: 1px;
+  background: transparent;
+  color: var(--sg-ink);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.sg-console .btn--ink {
+  background: var(--sg-ink);
+  color: var(--sg-surface);
+}
+
+.sg-console .btn--ink:hover {
+  background: #26332d;
+}
+
+.sg-console .btn--line {
+  border-color: var(--sg-rule-strong);
+}
+
+.sg-console .btn--line:hover {
+  border-color: var(--sg-ink);
+}
+
+.sg-console .btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.sg-console .console-error {
+  margin: 14px 0 0;
+  padding: 9px 12px;
+  border: 1px solid var(--sg-signal);
+  background: var(--sg-signal-soft);
+  color: var(--sg-ink);
+  font-size: 11.5px;
+}
+
+/* ---------- 台账 ---------- */
+
+.sg-console .ledger-scroll {
+  overflow-x: auto;
+  margin-top: 14px;
+}
+
+.sg-console .ledger {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.sg-console .ledger th {
+  padding: 0 12px 9px 0;
+  border-bottom: 1px solid var(--sg-rule-strong);
+  color: var(--sg-ink-3);
+  font-size: 9px;
+  font-weight: 400;
+  letter-spacing: 0.14em;
+  text-align: left;
+  text-transform: uppercase;
+}
+
+.sg-console .ledger td {
+  padding: 10px 12px 10px 0;
+  border-bottom: 1px solid var(--sg-rule);
+  vertical-align: middle;
+  font-size: 12px;
+}
+
+.sg-console .ledger tr:hover td {
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.sg-console .ledger th:last-child,
+.sg-console .ledger td:last-child {
+  padding-right: 0;
+}
+
+.sg-console .ledger-no {
+  color: var(--sg-ink-3);
+  font-family: var(--sg-font-display);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+
+.sg-console .ledger-name {
+  display: block;
+  overflow: hidden;
+  color: var(--sg-ink);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 印章与操作 ---------- */
+
+.sg-console .stamp {
+  display: inline-block;
+  padding: 2px 6px;
+  border: 1px solid var(--sg-rule-strong);
+  color: var(--sg-ink-3);
+  font-size: 8.5px;
+  letter-spacing: 0.06em;
+  line-height: 1.25;
+  white-space: nowrap;
+  transform: rotate(-1.5deg);
+}
+
+.sg-console .stamp--ok {
+  border-color: var(--sg-positive);
+  color: var(--sg-positive);
+}
+
+.sg-console .stamp--hold {
+  border-color: var(--sg-yellow);
+  color: var(--sg-yellow);
+}
+
+.sg-console .stamp--off {
+  color: var(--sg-ink-3);
+}
+
+.sg-console .stamp--signal {
+  border-color: var(--sg-signal);
+  color: var(--sg-signal);
+}
+
+.sg-console .stamp--self {
+  border-color: var(--sg-signal);
+  color: var(--sg-signal);
+}
+
+.sg-console .stamp--wait {
+  border-color: var(--sg-rule-strong);
+  color: var(--sg-ink-3);
+}
+
+.sg-console .ops {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.sg-console .text-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--sg-ink-2);
+  font: inherit;
+  font-size: 10.5px;
+  line-height: 1.6;
+  text-decoration: underline;
+  text-decoration-color: var(--sg-rule-strong);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.sg-console .text-link:hover {
+  color: var(--sg-ink);
+  text-decoration-color: var(--sg-ink);
+}
+
+.sg-console .text-link--ok {
+  color: var(--sg-positive);
+  text-decoration-color: var(--sg-positive);
+}
+
+.sg-console .text-link--hold {
+  color: var(--sg-yellow);
+  text-decoration-color: var(--sg-yellow);
+}
+
+.sg-console .text-link--danger:hover {
+  color: var(--sg-signal);
+  text-decoration-color: var(--sg-signal);
+}
+
+.sg-console .text-link:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* ---------- 加载、空态与分页 ---------- */
+
+.sg-console .console-skeleton {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.sg-console .console-skeleton__row {
+  height: 58px;
+  border: 1px solid var(--sg-rule);
+  background: var(--sg-surface);
+}
+
+.sg-console .sheet-state {
+  margin-top: 16px;
+  padding: 38px 0;
+  border-top: 1px solid var(--sg-rule);
+  border-bottom: 1px solid var(--sg-rule);
+  text-align: center;
+}
+
+.sg-console .sheet-state h2 {
+  margin: 0 0 8px;
+  color: var(--sg-ink);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.sg-console .sheet-state p {
+  margin: 0 0 14px;
+  color: var(--sg-ink-3);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+/* 分页：上一页 / 页码 / 下一页，方形、无阴影，当前页用墨块 */
+.sg-console .console-pager.el-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-top: 18px;
+  font-family: var(--sg-font-display);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  --el-pagination-bg-color: transparent;
+  --el-pagination-button-bg-color: transparent;
+  --el-pagination-hover-color: var(--sg-ink);
+  --el-pagination-button-color: var(--sg-ink-2);
+  --el-pagination-button-disabled-bg-color: transparent;
+  --el-pagination-button-disabled-color: var(--sg-ink-3);
+}
+
+.sg-console .console-pager.el-pagination .btn-prev,
+.sg-console .console-pager.el-pagination .btn-next,
+.sg-console .console-pager.el-pagination .el-pager li {
+  min-width: 26px;
+  height: 26px;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--sg-ink-2);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 24px;
+}
+
+.sg-console .console-pager.el-pagination .btn-prev:hover,
+.sg-console .console-pager.el-pagination .btn-next:hover,
+.sg-console .console-pager.el-pagination .el-pager li:hover {
+  border-color: var(--sg-rule-strong);
+  color: var(--sg-ink);
+}
+
+.sg-console .console-pager.el-pagination .el-pager li.is-active {
+  border-color: var(--sg-ink);
+  background: var(--sg-ink);
+  color: var(--sg-surface);
+}
+
+.sg-console .console-pager.el-pagination .btn-prev:disabled,
+.sg-console .console-pager.el-pagination .btn-next:disabled {
+  opacity: 0.35;
+}
+
+/* ---------- 响应式 ---------- */
+
+@media (max-width: 900px) {
+  .sg-console .console-main {
+    width: min(100% - 36px, 1240px);
+    padding: 22px 0 44px;
+  }
+
+  .sg-console .console-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 14px;
+  }
+
+  .sg-console .field__input {
+    width: 180px;
+  }
+}
+
+@media (max-width: 640px) {
+  .sg-console .console-figures {
+    gap: 18px;
+  }
+
+  .sg-console .console-filters {
+    width: 100%;
+  }
+
+  .sg-console .field,
+  .sg-console .field__input,
+  .sg-console .field__select {
+    width: 100%;
+  }
+
+  .sg-console .ledger th,
+  .sg-console .ledger td {
+    padding-right: 8px;
+  }
+}

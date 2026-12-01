@@ -20,6 +20,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import com.jaxon.smart_gym.agent.internal.domain.AgentConversationResponse;
 import com.jaxon.smart_gym.agent.internal.domain.AgentConversationStatus;
 import com.jaxon.smart_gym.agent.internal.domain.CreateConversationRequest;
+import com.jaxon.smart_gym.agent.internal.dto.AgentMessageCursorResponse;
 import com.jaxon.smart_gym.agent.internal.dto.AgentMessageResponse;
 import com.jaxon.smart_gym.agent.internal.dto.AgentRunDetailResponse;
 import com.jaxon.smart_gym.agent.internal.dto.SendMessageRequest;
@@ -117,8 +118,7 @@ public class AgentController {
     }
 
     public record RenameConversationRequest(
-            @NotBlank(message = "请输入会话标题")
-            @Size(max = 255, message = "会话标题不能超过 255 个字符") String title) {
+            @NotBlank(message = "请输入会话标题") @Size(max = 255, message = "会话标题不能超过 255 个字符") String title) {
         public RenameConversationRequest {
             if (title != null) {
                 title = title.strip();
@@ -143,9 +143,17 @@ public class AgentController {
         return ResponseEntity.noContent().build();
     }
 
-    public record UpdateConversationStatusRequest(@NotNull AgentConversationStatus status) {}
+    @DeleteMapping("/conversations/{conversationId}/workout-revision")
+    public ResponseEntity<ApiResponse<Void>> dismissWorkoutRevision(@PathVariable String conversationId,
+            @AuthenticationPrincipal Jwt jwt, HttpServletRequest httpRequest) {
+        conversationService.dismissWorkoutRevision(userId(jwt), conversationId);
+        return ResponseEntity.ok(ApiResponse.success(null, TraceIdUtils.get(httpRequest)));
+    }
 
-    @GetMapping("/conversations/{conversationId}/messages")
+    public record UpdateConversationStatusRequest(@NotNull AgentConversationStatus status) {
+    }
+
+    @GetMapping(value = "/conversations/{conversationId}/messages", params = "!pagination")
     public ResponseEntity<ApiResponse<PageResponse<AgentMessageResponse>>> listMessages(
             @PathVariable String conversationId,
             @AuthenticationPrincipal Jwt jwt,
@@ -157,6 +165,26 @@ public class AgentController {
                 userId(jwt),
                 conversationId,
                 page,
+                pageSize);
+
+        return ResponseEntity.ok(
+                ApiResponse.success(
+                        data,
+                        TraceIdUtils.get(httpRequest)));
+    }
+
+    @GetMapping(value = "/conversations/{conversationId}/messages", params = "pagination=cursor")
+    public ResponseEntity<ApiResponse<AgentMessageCursorResponse>> listMessagesByCursor(
+            @PathVariable String conversationId,
+            @AuthenticationPrincipal Jwt jwt,
+            @RequestParam(required = false) Integer beforeSequenceNo,
+            @RequestParam(defaultValue = "50") long pageSize,
+            HttpServletRequest httpRequest) {
+
+        AgentMessageCursorResponse data = messageService.listMessagesByCursor(
+                userId(jwt),
+                conversationId,
+                beforeSequenceNo,
                 pageSize);
 
         return ResponseEntity.ok(
